@@ -1,5 +1,6 @@
 import { ItemStack, BlockType, ItemType, Inventory, CraftingRecipe } from '../types';
 import { getBlockDefinition, BLOCK_DEFINITIONS } from '../world/blocks';
+import { addItem, canAddItems, matchesRecipe as matchesCraftingRecipe } from '../crafting/engine';
 
 /** Simplified crafting recipe format using arrays */
 export interface SimpleRecipe {
@@ -554,6 +555,7 @@ export class InventoryUI {
   private dragSource: { type: 'inventory' | 'crafting' | 'result'; index: number } | null = null;
   private onClose?: () => void;
   private onChange?: () => void;
+  private closed: boolean = false;
   
   constructor(inventory: Inventory) {
     this.inventory = inventory;
@@ -818,13 +820,7 @@ export class InventoryUI {
       if (e.target === overlay) this.close();
     });
     
-    // Keyboard close
-    document.addEventListener('keydown', (e) => {
-      if (e.key === 'Escape' || e.key.toLowerCase() === 'e') {
-        this.close();
-      }
-    });
-    
+    // E/Escape are owned by the game shell; no persistent document listener here.
     return overlay;
   }
   
@@ -1179,46 +1175,7 @@ export class InventoryUI {
   
   /** Check if crafting grid matches recipe */
   private matchesRecipe(recipe: SimpleRecipe): boolean {
-    const grid: (string | null)[][] = [[null, null, null], [null, null, null], [null, null, null]];
-    
-    for (let y = 0; y < 3; y++) {
-      for (let x = 0; x < 3; x++) {
-        const item = this.craftingGrid[y][x];
-        if (item) {
-          for (const [key, type] of Object.entries(recipe.keys)) {
-            if (type === item.type) {
-              grid[y][x] = key;
-              break;
-            }
-          }
-        }
-      }
-    }
-    
-    // Check pattern
-    for (let y = 0; y < recipe.pattern.length; y++) {
-      const row = recipe.pattern[y];
-      for (let x = 0; x < row.length; x++) {
-        const expected = row[x];
-        const actual = grid[y][x];
-        if (expected === ' ') {
-          if (actual !== null) return false;
-        } else {
-          if (actual !== expected) return false;
-        }
-      }
-    }
-    
-    // Check empty cells
-    for (let y = 0; y < 3; y++) {
-      for (let x = 0; x < 3; x++) {
-        if (y >= recipe.pattern.length || x >= recipe.pattern[y].length) {
-          if (grid[y][x] !== null) return false;
-        }
-      }
-    }
-    
-    return true;
+    return matchesCraftingRecipe(this.craftingGrid, recipe);
   }
   
   /** Take crafting result */
@@ -1464,28 +1421,26 @@ export class InventoryUI {
   
   /** Close inventory */
   close(): void {
-    if (this.draggedItem) {
-      this.addToInventory(this.draggedItem);
-      this.draggedItem = null;
-      this.dragSource = null;
+    if (this.closed) return;
+    const returning: ItemStack[] = [];
+    if (this.draggedItem) returning.push(this.draggedItem);
+    for (const row of this.craftingGrid) for (const item of row) if (item) returning.push(item);
+    // Keep the window open rather than deleting items when nothing can fit.
+    if (!canAddItems(this.inventory, returning)) {
+      this.update();
+      return;
     }
-    
-    for (let y = 0; y < 3; y++) {
-      for (let x = 0; x < 3; x++) {
-        const item = this.craftingGrid[y][x];
-        if (item) {
-          this.addToInventory(item);
-          this.craftingGrid[y][x] = null;
-        }
-      }
-    }
-    
-    if (this.craftingResult) {
-      this.addToInventory(this.craftingResult);
-      this.craftingResult = null;
-    }
-    
+    for (const item of returning) addItem(this.inventory, item);
+
+    this.closed = true;
+    this.draggedItem = null;
+    this.dragSource = null;
+    for (let y = 0; y < 3; y++) for (let x = 0; x < 3; x++) this.craftingGrid[y][x] = null;
+    // The result preview is not an item until takeCraftingResult() consumes ingredients.
+    this.craftingResult = null;
+    this.updateCursor();
     this.container.remove();
+    this.onChange?.();
     this.onClose?.();
   }
   

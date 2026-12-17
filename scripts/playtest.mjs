@@ -69,9 +69,9 @@ async function dragDown() {
   await mouse('mouseMoved', 640, 100);
   await sleep(300);
 }
-async function dragUp() {
+async function dragUp(amount = 100) {
   await beginLook();
-  await mouse('mouseMoved', 640, 0);
+  await mouse('mouseMoved', 640, Math.max(0, 100 - amount));
   await endLook();
   await mouse('mouseMoved', 640, 100);
   await sleep(300);
@@ -82,6 +82,26 @@ async function click(button = 'left', x = 640, y = 360) {
   await mouse('mousePressed', x, y, button, 1);
   await sleep(80);
   await mouse('mouseReleased', x, y, button, 1);
+}
+async function clickElement(selector, button = 'left') {
+  const point = await evaluate(`(() => {
+    const el = document.querySelector(${JSON.stringify(selector)});
+    if (!el) return null;
+    const r = el.getBoundingClientRect();
+    return {x:r.left + r.width / 2, y:r.top + r.height / 2};
+  })()`);
+  if (!point) throw new Error(`Missing clickable element: ${selector}`);
+  await click(button, point.x, point.y);
+}
+async function waitForValue(expression, predicate, timeout = 30000) {
+  const start = Date.now();
+  let value;
+  while (Date.now() - start < timeout) {
+    value = await evaluate(expression);
+    if (predicate(value)) return value;
+    await sleep(500);
+  }
+  return value;
 }
 async function waitReady() {
   const start = Date.now();
@@ -130,11 +150,13 @@ try {
   await cdp('Emulation.setDeviceMetricsOverride', { width: 1280, height: 720, deviceScaleFactor: 1, mobile: false });
   await cdp('Page.navigate', { url: GAME_URL });
   await waitReady();
-  report.steps.push({ name: 'world-ready', data: await evaluate('({chunks:game.world.getLoadedChunkCount(), stats:game.blockRenderer.stats, position:game.player.getState().position})') });
+  const readyData = await evaluate('({chunks:game.world.getLoadedChunkCount(), stats:game.blockRenderer.stats, position:game.player.getState().position})');
+  report.steps.push({ name: 'world-ready', data: { ...readyData, passed: readyData.chunks >= 100 && readyData.stats.triangles > 0 && readyData.stats.drawCalls > readyData.chunks } });
 
   await click('left');
   await sleep(500);
-  report.steps.push({ name: 'canvas-click', data: await evaluate('({pointerLock:document.pointerLockElement?.id || null, focused:document.activeElement?.id || null, hintHidden:document.getElementById("play-hint")?.classList.contains("hidden")})') });
+  const canvasData = await evaluate('({pointerLock:document.pointerLockElement?.id || null, focused:document.activeElement?.id || null, hintHidden:document.getElementById("play-hint")?.classList.contains("hidden")})');
+  report.steps.push({ name: 'canvas-click', data: { ...canvasData, passed: canvasData.focused === 'game-canvas' && canvasData.hintHidden } });
 
   // Actual right-drag cycles aim down toward the terrain.
   let aimed = await aim();
@@ -142,7 +164,7 @@ try {
     await dragDown();
     aimed = await aim();
   }
-  report.steps.push({ name: 'mouse-look', data: aimed });
+  report.steps.push({ name: 'mouse-look', data: { ...aimed, passed: !!aimed.hit } });
   report.screenshots.push(await screenshot('01-terrain'));
 
   const before = await evaluate('game.player.getState().position');
@@ -178,33 +200,66 @@ try {
   const selectedSlot = await evaluate('game.player.getState().selectedSlot');
   aimed = await aim();
   const placeTarget = aimed.place;
+  const stoneCountBefore = await evaluate('game.player.getSelectedItem()?.count ?? 0');
   await evaluate(`(() => {
     window.__placeCalls = [];
-    window.__mouseEvents = [];
     game.player.setOnBlockPlace((x,y,z,type) => window.__placeCalls.push({x,y,z,type}));
-    for (const type of ['mousedown','mouseup','mousemove']) {
-      document.addEventListener(type, e => window.__mouseEvents.push({type,button:e.button,buttons:e.buttons,movementY:e.movementY}), true);
-    }
   })()`);
   await click('right');
   await sleep(500);
   const placedType = placeTarget ? await evaluate(`game.world.getBlock(${placeTarget.x},${placeTarget.y},${placeTarget.z})`) : null;
-  const clickState = await evaluate('({rightClick:game.player.input.rightClick,item:game.player.getSelectedItem(),lookDragDistance:game.player.lookDragDistance,selected:game.player.getState().selectedSlot,placeCalls:window.__placeCalls,mouseEvents:window.__mouseEvents.slice(-12)})');
-  report.steps.push({ name: 'place-stone', data: { selectedSlot, target: placeTarget, clickState, resultingType: placedType, passed: !!placeTarget && placedType === 3 } });
+  const placeCalls = await evaluate('window.__placeCalls');
+  const stoneCountAfter = await evaluate('game.player.getSelectedItem()?.count ?? 0');
+  const placePassed = !!placeTarget && placedType === 3 && stoneCountAfter === stoneCountBefore - 1 && placeCalls.length === 1;
+  report.steps.push({ name: 'place-stone', data: { selectedSlot, target: placeTarget, stoneCountBefore, stoneCountAfter, placeCalls, resultingType: placedType, passed: placePassed } });
 
-  // Place a crafting table against the new stone block, then right-click it to open its UI.
+  // Step back as a player would, then place a table against the new stone block.
+  await sendKey('KeyS', 's', 83, true);
+  await waitForValue('game.player.getState().position.z', z => z > 1.2, 12000);
+  await sendKey('KeyS', 's', 83, false);
+  await sleep(250);
   await tapKey('Digit4', '4', 52);
   await sleep(250);
   aimed = await aim();
-  aimed = await avoidPlayerCell(aimed);
+  for (let i = 0; i < 4 && !aimed.hit; i++) {
+    await dragDown();
+    aimed = await aim();
+  }
+  // Aim slightly farther away so the placement cell is outside the player AABB.
+  if (aimed.hit) {
+    await dragUp(30);
+    aimed = await aim();
+  }
   const tablePosition = aimed.place;
+  const tableDebug = await evaluate('({position:game.player.getState().position,item:game.player.getSelectedItem(),hit:game.world.raycast(game.camera.position,game.camera.getWorldDirection(game.camera.position.clone()),5)})');
   await click('right');
   await sleep(500);
   const tableType = tablePosition ? await evaluate(`game.world.getBlock(${tablePosition.x},${tablePosition.y},${tablePosition.z})`) : null;
   await click('right');
   await sleep(500);
   const tableUI = await evaluate('({open:game.blockEntityOpen, slots:document.querySelectorAll(".slot").length})');
-  report.steps.push({ name: 'crafting-table-interaction', data: { target: tablePosition, tableType, ...tableUI, passed: tableType === 15 && tableUI.open && tableUI.slots > 0 } });
+  report.steps.push({ name: 'crafting-table-interaction', data: { target: tablePosition, tableDebug, tableType, ...tableUI, passed: tableType === 15 && tableUI.open && tableUI.slots === 45 } });
+
+  // Craft sticks through actual slot clicks: two vertical planks -> four sticks.
+  const sticksBefore = await evaluate('game.player.getState().inventory.slots.filter(s => s?.type === 200).reduce((n,s) => n+s.count,0)');
+  const craftTrace = [];
+  const traceCraft = async label => craftTrace.push({ label, state: await evaluate('({dragged:game.blockEntityUI?.draggedItem,grid:game.blockEntityUI?.craftingGrid,playerPlanks:game.player.getState().inventory.slots[2],result:game.blockEntityUI?.craftingResult})') });
+  await traceCraft('initial');
+  await clickElement('.slot[data-target="player"][data-index="2"]');
+  await traceCraft('picked planks');
+  await clickElement('.slot[data-target="block"][data-index="0"]', 'right');
+  await traceCraft('placed first single');
+  await clickElement('.slot[data-target="block"][data-index="3"]', 'right');
+  await traceCraft('placed second single');
+  await clickElement('.slot[data-target="player"][data-index="2"]');
+  await traceCraft('returned remaining planks');
+  await sleep(250);
+  const resultPreview = await evaluate('game.blockEntityUI?.craftingResult ?? null');
+  await clickElement('#crafting-result');
+  await sleep(300);
+  const sticksAfter = await evaluate('game.player.getState().inventory.slots.filter(s => s?.type === 200).reduce((n,s) => n+s.count,0)');
+  const gridRemaining = await evaluate('game.blockEntityUI.craftingGrid.flat().filter(Boolean).reduce((n,s) => n+s.count,0)');
+  report.steps.push({ name: 'crafting-recipe', data: { sticksBefore, sticksAfter, resultPreview, gridRemaining, craftTrace, passed: resultPreview?.type === 200 && sticksAfter === sticksBefore + 4 && gridRemaining === 0 } });
   report.screenshots.push(await screenshot('03-crafting-table'));
   if (tableUI.open) {
     await tapKey('KeyE', 'e', 69);
@@ -214,36 +269,54 @@ try {
   await tapKey('Digit7', '7', 55);
   await sleep(200);
   aimed = await aim();
-  const breakTarget = aimed.hit || placeTarget;
+  const breakTarget = aimed.hit;
+  const breakTypeBefore = breakTarget ? await evaluate(`game.world.getBlock(${breakTarget.x},${breakTarget.y},${breakTarget.z})`) : null;
+  await evaluate(`(() => {
+    window.__breakCalls = [];
+    game.player.setOnBlockBreak((x,y,z,drops) => window.__breakCalls.push({x,y,z,drops}));
+  })()`);
   await mouse('mousePressed', 640, 360, 'left', 1);
-  await sleep(2000);
+  await sleep(400);
   const duringMine = await evaluate('({progress:game.player.breakProgress,breaking:game.player.breakingBlock,left:game.player.input.leftClick,blockUI:game.blockEntityOpen,inventory:game.inventoryOpen})');
-  await sleep(2000);
+  await waitForValue('window.__breakCalls.length', count => count > 0, 10000);
   await mouse('mouseReleased', 640, 360, 'left', 1);
   await sleep(300);
   const brokenType = breakTarget ? await evaluate(`game.world.getBlock(${breakTarget.x},${breakTarget.y},${breakTarget.z})`) : null;
-  const mineState = await evaluate('({progress:game.player.breakProgress,breaking:game.player.breakingBlock,left:game.player.input.leftClick,blockUI:game.blockEntityOpen,inventory:game.inventoryOpen})');
-  report.steps.push({ name: 'mine-block', data: { target: breakTarget, duringMine, mineState, resultingType: brokenType, passed: !!breakTarget && brokenType === 0 } });
+  const breakCalls = await evaluate('window.__breakCalls');
+  const brokeIntendedTarget = !!breakTarget && breakCalls.some(c => c.x === breakTarget.x && c.y === breakTarget.y && c.z === breakTarget.z);
+  const minePassed = !!breakTarget && breakTypeBefore > 0 && brokenType === 0 && brokeIntendedTarget && (duringMine.progress > 0 || breakCalls.length > 0);
+  report.steps.push({ name: 'mine-block', data: { target: breakTarget, breakTypeBefore, duringMine, breakCalls, resultingType: brokenType, passed: minePassed } });
   report.screenshots.push(await screenshot('02-after-mining'));
 
   await tapKey('KeyE', 'e', 69);
   await sleep(500);
-  report.steps.push({ name: 'inventory-open', data: await evaluate('({open:game.inventoryOpen, slots:document.querySelectorAll(".inventory-slot,.crafting-slot").length})') });
+  const inventoryData = await evaluate('({open:game.inventoryOpen, slots:document.querySelectorAll(".inventory-slot,.crafting-slot").length})');
+  report.steps.push({ name: 'inventory-open', data: { ...inventoryData, passed: inventoryData.open && inventoryData.slots === 45 } });
   report.screenshots.push(await screenshot('03-inventory'));
   await tapKey('KeyE', 'e', 69);
   await sleep(300);
+  const inventoryClosed = await evaluate('!game.inventoryOpen && !document.getElementById("inventory-overlay")');
+  report.steps.push({ name: 'inventory-close', data: { closed: inventoryClosed, passed: inventoryClosed } });
 
-  // Accelerate the day/night cycle only to exercise the already-implemented spawning rules.
-  await evaluate('game.world.setTimeOfDay(13000)');
-  await sleep(18000);
-  report.steps.push({ name: 'night-mobs', data: await evaluate('({time:game.world.getTimeOfDay(), entities:game.world.getEntities().length, visibleModels:game.mobRenderer.models.size})') });
+  // Night/day are initial scenarios; all later changes come from real simulation ticks.
+  await cdp('Page.navigate', { url: `${GAME_URL}&time=13000` });
+  await waitReady();
+  await click('left');
+  const nightData = await waitForValue('({time:game.world.getTimeOfDay(),entities:game.world.getEntities().length,visibleModels:game.mobRenderer.models.size})', v => v.entities > 0, 20000);
+  report.steps.push({ name: 'night-mobs', data: { ...nightData, passed: nightData.entities > 0 && nightData.visibleModels === nightData.entities } });
   report.screenshots.push(await screenshot('04-night-mobs'));
-  await evaluate('game.world.setTimeOfDay(5000)');
-  await sleep(1000);
-  report.steps.push({ name: 'day-despawn', data: await evaluate('({entities:game.world.getEntities().length})') });
+
+  await cdp('Page.navigate', { url: `${GAME_URL}&time=22500` });
+  await waitReady();
+  await click('left');
+  const spawnedBeforeDawn = await waitForValue('game.world.getEntities().length', count => count > 0, 15000);
+  const dayData = await waitForValue('({time:game.world.getTimeOfDay(),entities:game.world.getEntities().length})', v => v.time >= 23000 && v.entities === 0, 45000);
+  report.steps.push({ name: 'day-despawn', data: { spawnedBeforeDawn, ...dayData, passed: spawnedBeforeDawn > 0 && dayData.time >= 23000 && dayData.entities === 0 } });
 
   report.screenshots.push(await screenshot('05-final'));
-  report.passed = report.steps.filter(s => s.data?.passed === false).length === 0 && errors.length === 0;
+  const requiredSteps = ['world-ready','canvas-click','mouse-look','walk-forward','place-stone','crafting-table-interaction','crafting-recipe','mine-block','inventory-open','inventory-close','night-mobs','day-despawn'];
+  report.failures = requiredSteps.filter(name => report.steps.find(s => s.name === name)?.data?.passed !== true);
+  report.passed = report.failures.length === 0 && errors.length === 0;
 } catch (error) {
   report.fatal = error.stack || String(error);
   report.passed = false;
@@ -251,4 +324,5 @@ try {
 }
 fs.writeFileSync(path.join(OUT, 'report.json'), JSON.stringify(report, null, 2));
 console.log(JSON.stringify(report, null, 2));
+if (!report.passed) process.exitCode = 1;
 ws.close();

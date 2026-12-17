@@ -50,6 +50,8 @@ export class WorldManager implements World {
   private chunks: Map<string, Chunk> = new Map();
   private loadQueue: ChunkLoadRequest[] = [];
   private loadedChunks: Set<string> = new Set();
+  private pendingChunkKeys: Set<string> = new Set();
+  private chunkLifecycleCallbacks: Set<(pos: ChunkPos, loaded: boolean) => void> = new Set();
   
   // Callbacks
   private blockChangeCallbacks: Set<BlockChangeCallback> = new Set();
@@ -86,8 +88,9 @@ export class WorldManager implements World {
     this.playerPosition = spawnPos;
     this.playerChunkPos = worldToChunkPos(Math.floor(spawnPos.x), Math.floor(spawnPos.z));
     
-    // Load initial chunks
+    // Load initial chunks and do not report readiness until generation is complete.
     await this.loadChunksAround(this.playerChunkPos, this.config.renderDistance);
+    while (this.loadQueue.length > 0) this.processLoadQueue();
   }
   
   /** Update world (called each tick) */
@@ -118,6 +121,7 @@ export class WorldManager implements World {
     for (let i = 0; i < Math.min(4, this.loadQueue.length); i++) {
       const request = this.loadQueue.shift()!;
       const key = chunkKey(request.position);
+      this.pendingChunkKeys.delete(key);
       
       if (this.chunks.has(key)) {
         const chunk = this.chunks.get(key)!;
@@ -129,6 +133,7 @@ export class WorldManager implements World {
         const chunk = this.generator.generateChunk(request.position);
         this.chunks.set(key, chunk);
         this.loadedChunks.add(key);
+        this.notifyChunkLifecycle(request.position, true);
         request.callback?.(chunk);
       }
     }
@@ -144,13 +149,14 @@ export class WorldManager implements World {
         const pos = { x: center.x + dx, z: center.z + dz };
         const key = chunkKey(pos);
         
-        if (!this.chunks.has(key) && !this.loadedChunks.has(key)) {
+        if (!this.chunks.has(key) && !this.loadedChunks.has(key) && !this.pendingChunkKeys.has(key)) {
           let priority: ChunkPriority;
           if (dist <= 2) priority = ChunkPriority.HIGH;
           else if (dist <= 4) priority = ChunkPriority.NORMAL;
           else priority = ChunkPriority.LOW;
           
           requests.push({ position: pos, priority });
+          this.pendingChunkKeys.add(key);
         }
       }
     }
@@ -185,11 +191,12 @@ export class WorldManager implements World {
       
       if (dist > unloadDistance) {
         // Save chunk if dirty
-        if (chunk.dirty) {
+        if (chunk.persistenceDirty) {
           this.saveChunk(chunk);
         }
         this.chunks.delete(key);
         this.loadedChunks.delete(key);
+        this.notifyChunkLifecycle(chunk.position, false);
       }
     }
   }
@@ -210,6 +217,7 @@ export class WorldManager implements World {
       chunk = this.generator.generateChunk(pos);
       this.chunks.set(key, chunk);
       this.loadedChunks.add(key);
+      this.notifyChunkLifecycle(pos, true);
     }
     
     chunk.lastAccessed = Date.now();
@@ -228,12 +236,8 @@ export class WorldManager implements World {
     const chunkPos = worldToChunkPos(x, z);
     const chunk = this.chunks.get(chunkKey(chunkPos));
     
-    if (!chunk) {
-      // Return generated block without storing chunk
-      const tempChunk = this.generator.generateChunk(chunkPos);
-      const local = worldToLocal(x, y, z);
-      return tempChunk.getBlock(local.x, local.y, local.z);
-    }
+    // Reads are side-effect free. Use getChunk()/forceLoadChunk() to generate explicitly.
+    if (!chunk) return BlockType.AIR;
     
     const local = worldToLocal(x, y, z);
     return chunk.getBlock(local.x, local.y, local.z);
@@ -398,19 +402,22 @@ export class WorldManager implements World {
     if (!def) return [];
     
     // Check if can harvest
-    const canHarvest = def.toolType ? 
-      (toolType === def.toolType && toolLevel >= (def.toolLevel || 0)) : true;
+    const requiredLevel = def.toolLevel ?? 0;
+    const canHarvest = def.toolType
+      ? (toolType ? toolType === def.toolType && toolLevel >= requiredLevel : requiredLevel === 0)
+      : true;
     
     const drops: ItemStack[] = [];
     
-    if (canHarvest && def.drops) {
-      for (const drop of def.drops) {
-        if (Math.random() < drop.chance) {
-          drops.push({ type: drop.item, count: drop.count });
+    if (canHarvest) {
+      if (def.drops) {
+        for (const drop of def.drops) {
+          if (Math.random() < drop.chance) drops.push({ type: drop.item, count: drop.count });
         }
+      } else if (def.stackSize > 0) {
+        // Most blocks drop themselves unless their definition overrides it.
+        drops.push({ type: block, count: 1 });
       }
-    } else if (!canHarvest && def.drops) {
-      // No drops if wrong tool (except for some blocks)
     }
     
     // Set to air
@@ -659,6 +666,15 @@ export class WorldManager implements World {
     }
   }
   
+  private notifyChunkLifecycle(pos: ChunkPos, loaded: boolean): void {
+    for (const callback of this.chunkLifecycleCallbacks) callback(pos, loaded);
+  }
+
+  onChunkLifecycle(callback: (pos: ChunkPos, loaded: boolean) => void): () => void {
+    this.chunkLifecycleCallbacks.add(callback);
+    return () => this.chunkLifecycleCallbacks.delete(callback);
+  }
+
   // Time/Weather
   getTimeOfDay(): number { return this.timeOfDay; }
   getDayTime(): number { return this.dayTime; }
@@ -698,7 +714,15 @@ export class WorldManager implements World {
   
   /** Force load chunk */
   async forceLoadChunk(pos: ChunkPos): Promise<Chunk> {
+    const existing = this.getChunkSync(pos);
+    if (existing) return existing;
     return new Promise((resolve) => {
+      const key = chunkKey(pos);
+      if (this.pendingChunkKeys.has(key)) {
+        this.loadQueue.push({ position: pos, priority: ChunkPriority.IMMEDIATE, callback: chunk => resolve(chunk!) });
+        return;
+      }
+      this.pendingChunkKeys.add(key);
       this.loadQueue.push({
         position: pos,
         priority: ChunkPriority.IMMEDIATE,

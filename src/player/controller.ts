@@ -291,7 +291,8 @@ export class PlayerController {
     if (event.button === 0) this.input.leftClick = true;
     else if (event.button === 1) this.input.middleClick = true;
     else if (event.button === 2) {
-      this.input.rightClick = true;
+      // Queue on release: a frame during right-drag must never place a block.
+      this.input.rightClick = false;
       this.lookDragDistance = 0;
     }
   }
@@ -300,11 +301,10 @@ export class PlayerController {
   private onMouseUp(event: MouseEvent): void {
     if (event.button === 0) this.input.leftClick = false;
     else if (event.button === 1) this.input.middleClick = false;
-    // Right click is a one-shot action consumed by handleInteraction. Do not clear it
-    // on mouseup: a fast press/release may both happen before the next frame.
-    // A right-drag is mouse-look, not a placement click.
+    // A short press/release is a one-shot action consumed by handleInteraction.
+    // Holding still also works, but any meaningful drag is mouse-look only.
     if (event.button === 2) {
-      if (this.lookDragDistance > 5) this.input.rightClick = false;
+      this.input.rightClick = this.lookDragDistance <= 5;
       this.lookDragDistance = 0;
     }
   }
@@ -316,6 +316,16 @@ export class PlayerController {
     else if (event.deltaY < 0) this.input.scrollUp = true;
   }
   
+  /** Clear one-shot actions when entering or leaving a modal UI. */
+  clearTransientInput(): void {
+    this.input.leftClick = false;
+    this.input.rightClick = false;
+    this.input.middleClick = false;
+    this.lookDragDistance = 0;
+    this.breakingBlock = null;
+    this.breakProgress = 0;
+  }
+
   /** Select hotbar slot */
   selectSlot(slot: number): void {
     if (slot >= 0 && slot < 9) {
@@ -359,7 +369,7 @@ export class PlayerController {
     this.updateCameraPosition(deltaTime);
     
     // Handle block breaking/placing
-    this.handleInteraction();
+    this.handleInteraction(deltaTime);
     
     // Handle hotbar scroll
     if (this.input.scrollUp) {
@@ -422,13 +432,20 @@ export class PlayerController {
     // Gravity and terminal velocity, in blocks per second.
     this.state.velocity.y = Math.max(TERMINAL_VELOCITY, this.state.velocity.y - GRAVITY * deltaTime);
     
-    // Update position
-    this.state.position.x += this.state.velocity.x * deltaTime;
-    this.state.position.y += this.state.velocity.y * deltaTime;
-    this.state.position.z += this.state.velocity.z * deltaTime;
-    
-    // Collision detection (simple AABB)
-    this.resolveCollisions();
+    // Integrate in bounded substeps so fast falls cannot tunnel through blocks.
+    const maxMovement = Math.max(
+      Math.abs(this.state.velocity.x),
+      Math.abs(this.state.velocity.y),
+      Math.abs(this.state.velocity.z),
+    ) * deltaTime;
+    const steps = Math.max(1, Math.ceil(maxMovement / 0.25));
+    const stepTime = deltaTime / steps;
+    for (let i = 0; i < steps; i++) {
+      this.state.position.x += this.state.velocity.x * stepTime;
+      this.state.position.y += this.state.velocity.y * stepTime;
+      this.state.position.z += this.state.velocity.z * stepTime;
+      this.resolveCollisions();
+    }
   }
   
   /** Update movement for creative/spectator mode */
@@ -624,7 +641,7 @@ export class PlayerController {
   }
   
   /** Handle block breaking and placing */
-  private handleInteraction(): void {
+  private handleInteraction(deltaTime: number): void {
     const reach = this.state.gamemode === GameMode.CREATIVE ? this.creativeReach : this.reachDistance;
     const origin = new THREE.Vector3(
       this.state.position.x,
@@ -643,7 +660,7 @@ export class PlayerController {
       
       // Break block
       if (this.input.leftClick) {
-        this.handleBlockBreak(hit.x, hit.y, hit.z);
+        this.handleBlockBreak(hit.x, hit.y, hit.z, deltaTime);
       } else {
         this.breakingBlock = null;
         this.breakProgress = 0;
@@ -683,7 +700,7 @@ export class PlayerController {
   }
   
   /** Handle block breaking */
-  private handleBlockBreak(x: number, y: number, z: number): void {
+  private handleBlockBreak(x: number, y: number, z: number, deltaTime: number): void {
     const block = this.world.getBlock(x, y, z);
     if (block === BlockType.AIR) return;
     
@@ -695,10 +712,7 @@ export class PlayerController {
         this.breakingBlock.x === x && 
         this.breakingBlock.y === y && 
         this.breakingBlock.z === z) {
-      // Continue breaking
-      const now = Date.now();
-      const deltaTime = (now - this.lastBreakTime) / 1000;
-      this.lastBreakTime = now;
+      // Continue breaking using the fixed simulation step.
       
       // Calculate break speed
       const tool = this.getSelectedItem();
@@ -710,7 +724,8 @@ export class PlayerController {
       
       if (this.breakProgress >= 1) {
         // Block broken
-        const drops = this.world.breakBlock(x, y, z, tool?.type as any, 0);
+        const toolStats = this.getToolStats(tool);
+        const drops = this.world.breakBlock(x, y, z, toolStats.type, toolStats.level);
         this.onBlockBreak?.(x, y, z, drops);
         
         // Add drops to inventory
@@ -725,10 +740,18 @@ export class PlayerController {
       // Start breaking new block
       this.breakingBlock = { x, y, z };
       this.breakProgress = 0;
-      this.lastBreakTime = Date.now();
     }
   }
   
+  private getToolStats(tool: ItemStack | null): { type?: 'pickaxe' | 'axe' | 'shovel' | 'hoe' | 'sword'; level: number } {
+    if (!tool) return { level: 0 };
+    const id = Number(tool.type);
+    if (id < ItemType.WOODEN_PICKAXE || id > ItemType.NETHERITE_SWORD) return { level: 0 };
+    const group = Math.floor((id - ItemType.WOODEN_PICKAXE) / 5);
+    const types = ['pickaxe', 'axe', 'shovel', 'hoe', 'sword'] as const;
+    return { type: types[group], level: ((id - ItemType.WOODEN_PICKAXE) % 5) + 1 };
+  }
+
   /** Calculate block break speed */
   private calculateBreakSpeed(block: BlockType, tool: ItemStack | null): number {
     const def = getBlockDefinition(block);
@@ -739,15 +762,13 @@ export class PlayerController {
     
     let speed = 1 / hardness;
     
-    if (tool) {
-      const toolId = Number(tool.type);
-      const isTool = toolId >= ItemType.WOODEN_PICKAXE && toolId <= ItemType.TRIDENT;
-      if (isTool && def.toolType) {
-        speed *= 4; // Correct tool category bonus
+    if (def.toolType) {
+      const stats = this.getToolStats(tool);
+      if (stats.type === def.toolType && stats.level >= (def.toolLevel ?? 0)) {
+        speed *= 2 + stats.level;
+      } else if ((def.toolLevel ?? 0) > 0) {
+        speed /= 5;
       }
-    } else if (def.toolType) {
-      // Wrong tool or no tool
-      speed /= 5;
     }
     
     return speed; // Progress per second (hardness is expressed in seconds).

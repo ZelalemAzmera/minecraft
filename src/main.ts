@@ -8,7 +8,10 @@ import { InventoryUI } from './ui/inventory';
 import { createBlockEntityUI, BlockEntityUI } from './ui/blockEntityUI';
 import { redstoneSim } from './redstone';
 import { updateMobs } from './mobs';
-import { PlayerState, GameMode, BlockType, Vec3, ItemStack, FaceDirection } from './types';
+import { PlayerState, GameMode, BlockType, Vec3, ItemStack, FaceDirection, ChunkPos } from './types';
+
+const SIMULATION_STEP = 1 / 20;
+const MAX_SIMULATION_STEPS = 5;
 
 /** Game class - main entry point */
 export class Game {
@@ -22,6 +25,7 @@ export class Game {
   private mobRenderer!: MobRenderer;
   private player!: PlayerController;
   private redstoneTimer: number = 0;
+  private simulationAccumulator: number = 0;
   
   private hudContainer!: HTMLElement;
   private inventoryUI: InventoryUI | null = null;
@@ -120,12 +124,28 @@ private blockEntityOpen: boolean = false;
     };
     
     this.world = new WorldManager(config);
+    // Initial scenario configuration only; browser tests never mutate time at runtime.
+    const timeParam = Number(new URLSearchParams(window.location.search).get('time'));
+    if (Number.isFinite(timeParam)) this.world.setTimeOfDay(Math.max(0, Math.min(23999, Math.floor(timeParam))));
   }
   
   /** Initialize block renderer */
   private initRenderer(): void {
     this.blockRenderer = new BlockRenderer(this.scene, this.camera, this.renderer);
     this.mobRenderer = new MobRenderer(this.scene);
+    this.world.onChunkLifecycle((pos, loaded) => {
+      if (!loaded) this.blockRenderer.removeChunk(pos);
+      this.invalidateChunkAndNeighbors(pos);
+    });
+  }
+
+  private invalidateChunkAndNeighbors(pos: ChunkPos): void {
+    const chunks = (this.world as any).chunks as Map<string, any>;
+    const offsets = [[0, 0], [-1, 0], [1, 0], [0, -1], [0, 1]];
+    for (const [dx, dz] of offsets) {
+      const chunk = chunks.get(`${pos.x + dx},${pos.z + dz}`);
+      if (chunk) chunk.dirty = true;
+    }
   }
   
   /** Initialize player controller */
@@ -239,8 +259,10 @@ private blockEntityOpen: boolean = false;
 
     // Hide the getting-started prompt once the player captures the mouse.
     document.addEventListener('pointerlockchange', () => {
-      const hint = document.getElementById('play-hint');
-      if (hint) hint.classList.toggle('hidden', document.pointerLockElement === this.canvas);
+      // Once dismissed, the hint stays dismissed even without pointer lock.
+      if (document.pointerLockElement === this.canvas) {
+        document.getElementById('play-hint')?.classList.add('hidden');
+      }
     });
   }
   
@@ -284,32 +306,15 @@ private blockEntityOpen: boolean = false;
     }
     
     if (!this.isPaused && !this.inventoryOpen && !this.blockEntityOpen) {
-      // Update player and block targeting
-      this.player.update(deltaTime);
-      this.updateBlockHighlight();
-      
-      // Update world
-      this.world.update(deltaTime);
-      
-      // Redstone simulation, throttled to four evaluations per second
-      this.redstoneTimer += deltaTime;
-      if (this.redstoneTimer >= 0.25) {
-        redstoneSim.update(this.world);
-        this.redstoneTimer = 0;
+      this.simulationAccumulator = Math.min(this.simulationAccumulator + deltaTime, SIMULATION_STEP * MAX_SIMULATION_STEPS);
+      let steps = 0;
+      while (this.simulationAccumulator >= SIMULATION_STEP && steps < MAX_SIMULATION_STEPS) {
+        this.simulate(SIMULATION_STEP);
+        this.simulationAccumulator -= SIMULATION_STEP;
+        steps++;
       }
-      
-      // Mobs (capped spawning at night, chase player, attack on contact)
-      updateMobs(this.world, {
-        getPlayerPosition: () => this.player.getState().position,
-        damagePlayer: (amount: number) => this.player.damage(amount),
-      }, deltaTime);
-      this.mobRenderer.update(this.world.getEntities());
-      
-      // Update chunk meshes
-      this.updateChunkMeshes();
-      
-      // Update sky/lighting based on time
-      this.updateSky();
+    } else {
+      this.simulationAccumulator = 0;
     }
     
     // Render block meshes
@@ -333,6 +338,27 @@ private blockEntityOpen: boolean = false;
     }
   };
   
+  /** Advance gameplay by one deterministic 50 ms simulation tick. */
+  private simulate(deltaTime: number): void {
+    this.player.update(deltaTime);
+    this.updateBlockHighlight();
+    this.world.update(deltaTime);
+
+    this.redstoneTimer += deltaTime;
+    if (this.redstoneTimer >= 0.25) {
+      redstoneSim.update(this.world);
+      this.redstoneTimer = 0;
+    }
+
+    updateMobs(this.world, {
+      getPlayerPosition: () => this.player.getState().position,
+      damagePlayer: (amount: number) => this.player.damage(amount),
+    }, deltaTime);
+    this.mobRenderer.update(this.world.getEntities());
+    this.updateChunkMeshes();
+    this.updateSky();
+  }
+
   /** Outline the block the player is actually aiming at. */
   private updateBlockHighlight(): void {
     const position = this.player.getState().position;
@@ -363,7 +389,7 @@ private blockEntityOpen: boolean = false;
           }
         }
         if (needsUpdate) {
-          this.blockRenderer.updateChunk(chunk);
+          this.blockRenderer.updateChunk(chunk, this.world);
           // Mark sections as no longer meshDirty after update
           if (chunk.sections) {
             for (const section of chunk.sections) {
@@ -452,6 +478,7 @@ private blockEntityOpen: boolean = false;
   
   /** Open inventory */
   private openInventory(): void {
+    this.player.clearTransientInput();
     this.inventoryOpen = true;
     this.inventoryUI = new InventoryUI(this.player.getState().inventory);
     this.inventoryUI.setOnClose(() => {
@@ -471,6 +498,7 @@ private blockEntityOpen: boolean = false;
       this.inventoryUI = null;
     }
     this.inventoryOpen = false;
+    this.player.clearTransientInput();
     try { this.canvas.requestPointerLock()?.catch(() => {}); } catch { /* embedded fallback */ }
   }
 
@@ -500,6 +528,7 @@ private blockEntityOpen: boolean = false;
       blockEntity.data.inventory = new Array(size).fill(null);
     }
     
+    this.player.clearTransientInput();
     this.blockEntityOpen = true;
     this.blockEntityUI = createBlockEntityUI(blockEntity, this.player.getState().inventory);
     
@@ -523,6 +552,7 @@ private blockEntityOpen: boolean = false;
       this.blockEntityUI = null;
     }
     this.blockEntityOpen = false;
+    this.player.clearTransientInput();
     try { this.canvas.requestPointerLock()?.catch(() => {}); } catch { /* embedded fallback */ }
   }
   

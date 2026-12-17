@@ -436,6 +436,7 @@ export class WorldGenerator {
   /** Generate a chunk */
   generateChunk(chunkPos: ChunkPos): Chunk {
     const chunk = new Chunk(chunkPos);
+    chunk.suspendHeightMapUpdates = true;
     const worldX = chunkPos.x * CHUNK_SIZE;
     const worldZ = chunkPos.z * CHUNK_SIZE;
     
@@ -468,13 +469,22 @@ export class WorldGenerator {
     // Generate structures (trees, etc.)
     this.generateStructures(chunk);
     
+    chunk.suspendHeightMapUpdates = false;
+    chunk.rebuildHeightMap();
     chunk.generated = true;
-    chunk.dirty = false;
+    chunk.dirty = true;
+    chunk.persistenceDirty = false;
     return chunk;
   }
   
   /** Get biome at world position */
   getBiome(x: number, z: number): BiomeType {
+    // Large-scale continental noise creates actual water biomes before land selection.
+    const continental = this.continentalNoise.fbm(x, z, 2, 0.0015, 1, 0.5);
+    if (continental < -0.24) return BiomeType.DEEP_OCEAN;
+    if (continental < -0.14) return BiomeType.OCEAN;
+    if (continental < -0.10) return BiomeType.RIVER;
+
     // Use temperature/humidity noise to determine biome
     const temp = this.temperatureNoise.fbm(x, z, 2, 0.001, 1, 0.5);
     const hum = this.humidityNoise.fbm(x, z, 2, 0.001, 1, 0.5);
@@ -541,7 +551,12 @@ export class WorldGenerator {
       // Bedrock at bottom
       if (y <= 4) {
         if (y === 0) blockType = BlockType.BEDROCK;
-        else if (Math.random() < 0.1) blockType = BlockType.BEDROCK;
+        else {
+          const wx = chunk.position.x * CHUNK_SIZE + x;
+          const wz = chunk.position.z * CHUNK_SIZE + z;
+          const rand = new Random(this.seed + wx * 73856093 + y * 19349663 + wz * 83492791);
+          if (rand.nextFloat() < 0.1) blockType = BlockType.BEDROCK;
+        }
       }
       
       chunk.setBlock(x, y, z, blockType);
@@ -717,8 +732,10 @@ export class WorldGenerator {
   
   /** Generate a tree */
   private generateTree(chunk: Chunk, x: number, y: number, z: number, biomeData: BiomeData): void {
-    const height = 4 + Math.floor(Math.random() * 3);
-    const rand = new Random(this.seed + x * 1000 + z);
+    const wx = chunk.position.x * CHUNK_SIZE + x;
+    const wz = chunk.position.z * CHUNK_SIZE + z;
+    const rand = new Random(this.seed + wx * 1000 + wz);
+    const height = rand.nextRange(4, 7);
     
     // Trunk
     for (let i = 0; i < height; i++) {
@@ -750,6 +767,18 @@ export class WorldGenerator {
   
   /** Get spawn position */
   getSpawnPosition(): Vec3 {
+    // Cache candidates so a spawn search never regenerates the same chunk per column.
+    const candidates = new Map<string, Chunk>();
+    const chunkFor = (pos: ChunkPos): Chunk => {
+      const key = chunkKey(pos);
+      let chunk = candidates.get(key);
+      if (!chunk) {
+        chunk = this.generateChunk(pos);
+        candidates.set(key, chunk);
+      }
+      return chunk;
+    };
+
     // Find a suitable spawn near 0,0
     for (let radius = 0; radius < 100; radius++) {
       for (let x = -radius; x <= radius; x++) {
@@ -757,7 +786,7 @@ export class WorldGenerator {
           if (Math.abs(x) !== radius && Math.abs(z) !== radius) continue;
           
           const chunkPos = worldToChunkPos(x, z);
-          const chunk = this.generateChunk(chunkPos);
+          const chunk = chunkFor(chunkPos);
           const local = worldToLocal(x, 0, z);
           const height = chunk.getHeight(local.x, local.z);
           

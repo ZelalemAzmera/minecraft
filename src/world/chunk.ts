@@ -123,7 +123,11 @@ export class ChunkSection {
 export class Chunk {
   public readonly position: ChunkPos;
   public sections: (ChunkSection | null)[] = new Array(CHUNK_HEIGHT / SECTION_SIZE).fill(null);
+  /** Mesh revision flag. Kept separate from persistence so rendering cannot discard edits. */
   public dirty: boolean = true;
+  public persistenceDirty: boolean = false;
+  /** Bulk generation writes the heightmap directly and rebuilds it once at the end. */
+  public suspendHeightMapUpdates: boolean = false;
   public generated: boolean = false;
   public lastAccessed: number = Date.now();
   public blockLight: Uint8Array | null = null; // 4-bit per block
@@ -182,7 +186,8 @@ export class Chunk {
     const changed = section.setBlock(localX, localY, localZ, type);
     if (changed) {
       this.dirty = true;
-      this.updateHeightMap(localX, localZ);
+      this.persistenceDirty = true;
+      if (!this.suspendHeightMapUpdates) this.updateHeightMap(localX, localZ);
     }
     return changed;
   }
@@ -198,6 +203,13 @@ export class Chunk {
       }
     }
     this.heightMap[z * CHUNK_SIZE + x] = highest;
+  }
+
+  /** Rebuild every column once after bulk generation. */
+  rebuildHeightMap(): void {
+    for (let z = 0; z < CHUNK_SIZE; z++) {
+      for (let x = 0; x < CHUNK_SIZE; x++) this.updateHeightMap(x, z);
+    }
   }
 
   /** Get height at column */
@@ -286,7 +298,7 @@ export class Chunk {
     let totalSize = 1; // section count
     
     for (const section of sections) {
-      totalSize += 1 + 2 + section.nonAirCount * 3; // y + count + (x,y,z,type) * count
+      totalSize += 1 + 2 + section.nonAirCount * 5; // y + count + (x,y,z,typeLow,typeHigh) * count
     }
     
     const buffer = new Uint8Array(totalSize);
@@ -332,7 +344,8 @@ export class Chunk {
     }
     
     chunk.generated = true;
-    chunk.dirty = false;
+    chunk.dirty = true;
+    chunk.persistenceDirty = false;
     return chunk;
   }
 }

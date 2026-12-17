@@ -18,7 +18,7 @@ const MOB_HEALTH: Partial<Record<EntityType, number>> = {
 };
 const ATTACK_RANGE = 1.35;
 const MOVE_SPEED = 1.8;
-const SPAWN_INTERVAL = 90; // frames (~1.5 seconds at 60 fps)
+const SPAWN_INTERVAL = 30; // simulation ticks (1.5 seconds at 20 TPS)
 const MAX_MOBS = 12;
 const RANDOM_SPAN = 20;
 let spawnTimer = 0;
@@ -35,8 +35,10 @@ function spawnMob(world: WorldManager, type: EntityType, x: number, z: number): 
   // Never query unloaded chunks: getBlock would generate a fresh chunk per probe.
   const chunk = world.getChunkAt(x, z);
   if (!chunk) return null;
-  const surface = chunk.getHeight(x, z);
-  if (surface < 1 || surface >= 250) return null;
+  const localX = x - chunk.position.x * 16;
+  const localZ = z - chunk.position.z * 16;
+  const surface = chunk.getHeight(localX, localZ);
+  if (!Number.isFinite(surface) || surface < 1 || surface >= 250) return null;
   if (world.getBlock(x, surface, z) === BlockType.WATER) return null;
   if (world.getBlock(x, surface + 1, z) !== BlockType.AIR) return null;
   if (world.getBlock(x, surface + 2, z) !== BlockType.AIR) return null;

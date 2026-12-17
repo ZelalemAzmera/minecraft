@@ -342,7 +342,7 @@ registerBlock({
   stackSize: 64,
   toolType: 'pickaxe',
   toolLevel: 1,
-  drops: [{ item: BlockType.COAL_ORE, count: 1, chance: 1 }], // Would drop coal item in reality
+  drops: [{ item: ItemType.COAL, count: 1, chance: 1 }],
 });
 
 // IRON ORE
@@ -381,7 +381,7 @@ registerBlock({
   burnTime: 0,
   stackSize: 64,
   toolType: 'pickaxe',
-  toolLevel: 2,
+  toolLevel: 3,
   drops: [{ item: BlockType.GOLD_ORE, count: 1, chance: 1 }],
 });
 
@@ -401,8 +401,8 @@ registerBlock({
   burnTime: 0,
   stackSize: 64,
   toolType: 'pickaxe',
-  toolLevel: 2,
-  drops: [{ item: BlockType.DIAMOND_ORE, count: 1, chance: 1 }],
+  toolLevel: 3,
+  drops: [{ item: ItemType.DIAMOND, count: 1, chance: 1 }],
 });
 
 // REDSTONE ORE
@@ -421,7 +421,7 @@ registerBlock({
   burnTime: 0,
   stackSize: 64,
   toolType: 'pickaxe',
-  toolLevel: 2,
+  toolLevel: 3,
   conductsRedstone: true,
   drops: [{ item: ItemType.REDSTONE, count: 4, chance: 1 }], // Would be redstone dust item
 });

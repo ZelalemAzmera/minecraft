@@ -1,5 +1,7 @@
 import { ItemStack, BlockType, ItemType, BlockEntity, Inventory } from '../types';
 import { BLOCK_DEFINITIONS } from '../world/blocks';
+import { CRAFTING_RECIPES } from './inventory';
+import { addItem, canAddItem, canAddItems, consumeIngredients, findMatchingRecipe } from '../crafting/engine';
 
 type SlotTarget = 'player' | 'block';
 
@@ -61,6 +63,7 @@ export abstract class BlockEntityUI {
   protected dragSource: { type: SlotTarget; index: number } | null = null;
   protected onClose?: () => void;
   protected onChange?: () => void;
+  protected closed: boolean = false;
 
   constructor(blockEntity: BlockEntity, playerInventory: Inventory) {
     this.blockEntity = blockEntity;
@@ -77,9 +80,23 @@ export abstract class BlockEntityUI {
   setOnClose(cb: () => void): void { this.onClose = cb; }
   setOnChange(cb: () => void): void { this.onChange = cb; }
 
+  protected getItemsToReturn(): ItemStack[] {
+    return this.draggedItem ? [this.draggedItem] : [];
+  }
+
   close(): void {
+    if (this.closed) return;
+    const returning = this.getItemsToReturn();
+    if (!canAddItems(this.playerInventory, returning)) {
+      this.update();
+      return;
+    }
+    for (const item of returning) addItem(this.playerInventory, item);
+    this.closed = true;
+    this.draggedItem = null;
     if (this.container.parentElement) this.container.parentElement.removeChild(this.container);
     document.body.style.cursor = 'default';
+    this.onChange?.();
     this.onClose?.();
   }
 
@@ -100,7 +117,7 @@ export abstract class BlockEntityUI {
     const slot = this.getSlot(target, index);
     if (e.shiftKey) {
       const other: SlotTarget = target === 'player' ? 'block' : 'player';
-      if (slot) this.transferTo(target, other, slot);
+      if (slot) this.transferTo(target, other, slot, index);
     } else if (this.draggedItem) {
       if (!slot || this.canStack(slot, this.draggedItem)) this.placeDragged(target, index);
     } else if (slot) {
@@ -163,16 +180,28 @@ export abstract class BlockEntityUI {
     this.updateCursor();
   }
 
-  private transferTo(_from: SlotTarget, to: SlotTarget, item: ItemStack): void {
-    for (let i = 0; i < 36; i++) {
+  private transferTo(from: SlotTarget, to: SlotTarget, item: ItemStack, sourceIndex: number): void {
+    const destinationSize = to === 'player'
+      ? this.playerInventory.slots.length
+      : ((this.blockEntity.data.inventory as (ItemStack | null)[] | undefined)?.length ?? 0);
+    // Fill existing stacks first.
+    for (let i = 0; i < destinationSize && item.count > 0; i++) {
       const dst = this.getSlot(to, i);
-      if (!dst) { this.setSlot(to, i, { ...item }); this.setSlot(_from, this.dragSource?.index ?? -1, null); return; }
-      if (this.canStack(dst, item) && dst.count < 64) {
+      if (dst && this.canStack(dst, item) && dst.count < 64) {
         const move = Math.min(64 - dst.count, item.count);
-        dst.count += move; item.count -= move;
-        if (item.count <= 0) { this.setSlot(_from, this.dragSource?.index ?? -1, null); return; }
+        dst.count += move;
+        item.count -= move;
       }
     }
+    for (let i = 0; i < destinationSize && item.count > 0; i++) {
+      if (!this.getSlot(to, i)) {
+        const moved = Math.min(64, item.count);
+        this.setSlot(to, i, { ...item, count: moved });
+        item.count -= moved;
+      }
+    }
+    this.setSlot(from, sourceIndex, item.count > 0 ? item : null);
+    this.onChange?.();
   }
 
   protected updateCursor(): void {
@@ -231,7 +260,7 @@ export abstract class BlockEntityUI {
     panel.appendChild(closeBtn);
     overlay.appendChild(panel);
     overlay.addEventListener('click', (e) => { if (e.target === overlay) this.close(); });
-    document.addEventListener('keydown', (e) => { if (e.key === 'Escape' || e.key.toLowerCase() === 'e') this.close(); });
+    // E/Escape are owned by the game shell; avoid stale document listeners.
     return { overlay, panel, content };
   }
 
@@ -368,25 +397,25 @@ export class CraftingTableUI extends BlockEntityUI {
     return overlay;
   }
 
-  private takeResult(half: boolean): void {
-    if (!this.craftingResult) return;
-    const amount = half ? Math.ceil(this.craftingResult.count / 2) : this.craftingResult.count;
-    const result = { type: this.craftingResult.type, count: amount, damage: this.craftingResult.damage };
-    for (let i = 0; i < this.playerInventory.slots.length; i++) {
-      const s = this.playerInventory.slots[i];
-      if (!s) { this.playerInventory.slots[i] = { ...result }; result.count = 0; break; }
-      if (this.canStack(s, result) && s.count < 64) {
-        const move = Math.min(64 - s.count, result.count);
-        s.count += move; result.count -= move;
-        if (result.count <= 0) break;
-      }
-    }
-    for (const row of this.craftingGrid) for (const cell of row) if (cell) { cell.count--; if (cell.count <= 0) { const idx = this.craftingGrid.indexOf(row); const ci = row.indexOf(cell); this.craftingGrid[idx][ci] = null; } }
+  private takeResult(_half: boolean): void {
+    if (!this.craftingResult || !canAddItem(this.playerInventory, this.craftingResult)) return;
+    addItem(this.playerInventory, this.craftingResult);
+    consumeIngredients(this.craftingGrid);
     this.updateCraftingResult();
+    this.onChange?.();
     this.update();
   }
 
-  private updateCraftingResult(): void { this.craftingResult = null; }
+  private updateCraftingResult(): void {
+    const recipe = findMatchingRecipe(this.craftingGrid, CRAFTING_RECIPES);
+    this.craftingResult = recipe ? { ...recipe.result } : null;
+  }
+
+  protected getItemsToReturn(): ItemStack[] {
+    const items = super.getItemsToReturn();
+    for (const row of this.craftingGrid) for (const item of row) if (item) items.push(item);
+    return items;
+  }
 
   protected getBlockSlot(index: number): ItemStack | null {
     if (index < 0 || index > 8 || !this.craftingGrid || !this.craftingGrid[Math.floor(index / 3)]) return null;

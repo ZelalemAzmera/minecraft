@@ -494,9 +494,32 @@ function getItemIcon(type: BlockType | ItemType): string {
     [BlockType.NETHERRACK]: '#8b3a2a',
     [BlockType.SOUL_SAND]: '#a87a6a',
     [BlockType.QUARTZ_BLOCK]: '#f0e0d0',
+    [ItemType.STICK]: '#8b5a2b',
+    [ItemType.COAL]: '#3a3a3a',
+    [ItemType.IRON_INGOT]: '#c8c8d8',
+    [ItemType.GOLD_INGOT]: '#e8c84a',
+    [ItemType.DIAMOND]: '#3ac8d4',
+    [ItemType.REDSTONE]: '#d52f2f',
+    [ItemType.WOODEN_PICKAXE]: '#a77b48',
+    [ItemType.STONE_PICKAXE]: '#888888',
+    [ItemType.IRON_PICKAXE]: '#c8c8d8',
+    [ItemType.DIAMOND_PICKAXE]: '#3ac8d4',
+    [ItemType.WOODEN_AXE]: '#a77b48',
+    [ItemType.STONE_AXE]: '#888888',
+    [ItemType.IRON_AXE]: '#c8c8d8',
+    [ItemType.DIAMOND_AXE]: '#3ac8d4',
+    [ItemType.WOODEN_SWORD]: '#a77b48',
+    [ItemType.STONE_SWORD]: '#888888',
+    [ItemType.IRON_SWORD]: '#c8c8d8',
+    [ItemType.DIAMOND_SWORD]: '#3ac8d4',
+    [ItemType.COOKED_BEEF]: '#8b3a2a',
+    [ItemType.BREAD]: '#d4b88a',
+    [ItemType.BUCKET]: '#888888',
+    [ItemType.WATER_BUCKET]: '#3a7bd5',
+    [ItemType.LAVA_BUCKET]: '#ff6a00',
   };
   
-  const color = colors[type] || '#ff00ff';
+  const color = colors[type] || '#8a8a8a';
   return `linear-gradient(45deg, ${color} 0%, ${adjustColor(color, -20)} 100%)`;
 }
 

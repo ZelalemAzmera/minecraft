@@ -1,0 +1,709 @@
+import { BlockType, CHUNK_SIZE, CHUNK_HEIGHT, ChunkPos, Vec3, BiomeType, World, BlockEntity, Entity, EntityType, ItemStack } from '../types';
+import { Chunk, ChunkSection, chunkKey, worldToChunkPos, worldToLocal, getNonEmptySections, NEIGHBOR_OFFSETS } from './chunk';
+import { WorldGenerator } from './generator';
+import { isSolidBlock, isTransparentBlock, getBlockHardness, getBlockLuminosity, getBlockDefinition } from './blocks';
+
+/** Chunk load priority */
+export enum ChunkPriority {
+  IMMEDIATE = 0,
+  HIGH = 1,
+  NORMAL = 2,
+  LOW = 3,
+  UNLOAD = 4,
+}
+
+/** Chunk load request */
+export interface ChunkLoadRequest {
+  position: ChunkPos;
+  priority: ChunkPriority;
+  callback?: (chunk: Chunk | null) => void;
+}
+
+/** World configuration */
+export interface WorldConfig {
+  seed: number;
+  renderDistance: number; // chunks
+  simulationDistance: number; // chunks
+  generateStructures: boolean;
+  flatWorld: boolean;
+}
+
+/** Default world config */
+export const DEFAULT_WORLD_CONFIG: WorldConfig = {
+  seed: Date.now(),
+  renderDistance: 8,
+  simulationDistance: 4,
+  generateStructures: true,
+  flatWorld: false,
+};
+
+/** Block change callback */
+export type BlockChangeCallback = (x: number, y: number, z: number, oldType: BlockType, newType: BlockType) => void;
+
+/** Entity change callback */
+export type EntityChangeCallback = (entity: Entity, added: boolean) => void;
+
+/** World class - manages chunks, entities, and game logic */
+export class WorldManager implements World {
+  private config: WorldConfig;
+  private generator: WorldGenerator;
+  private chunks: Map<string, Chunk> = new Map();
+  private loadQueue: ChunkLoadRequest[] = [];
+  private loadedChunks: Set<string> = new Set();
+  
+  // Callbacks
+  private blockChangeCallbacks: Set<BlockChangeCallback> = new Set();
+  private entityChangeCallbacks: Set<EntityChangeCallback> = new Set();
+  
+  // Entities
+  private entities: Map<number, Entity> = new Map();
+  private nextEntityId: number = 1;
+  private playerEntityId: number = -1;
+  
+  // Block entities
+  private blockEntities: Map<string, BlockEntity> = new Map();
+  
+  // Time/Weather
+  private timeOfDay: number = 0;
+  private dayTime: number = 0;
+  private moonPhase: number = 0;
+  private raining: boolean = false;
+  private thundering: boolean = false;
+  
+  // Player position for chunk loading
+  private playerChunkPos: ChunkPos = { x: 0, z: 0 };
+  private playerPosition: Vec3 = { x: 0, y: 64, z: 0 };
+  
+  constructor(config: Partial<WorldConfig> = {}) {
+    this.config = { ...DEFAULT_WORLD_CONFIG, ...config };
+    this.generator = new WorldGenerator(this.config.seed);
+  }
+  
+  /** Initialize world */
+  async initialize(): Promise<void> {
+    // Generate spawn chunks
+    const spawnPos = this.generator.getSpawnPosition();
+    this.playerPosition = spawnPos;
+    this.playerChunkPos = worldToChunkPos(Math.floor(spawnPos.x), Math.floor(spawnPos.z));
+    
+    // Load initial chunks
+    await this.loadChunksAround(this.playerChunkPos, this.config.renderDistance);
+  }
+  
+  /** Update world (called each tick) */
+  update(deltaTime: number): void {
+    // Update time
+    this.dayTime++;
+    this.timeOfDay = (this.timeOfDay + 1) % 24000;
+    if (this.timeOfDay === 0) {
+      this.moonPhase = (this.moonPhase + 1) % 8;
+    }
+    
+    // Process chunk load queue
+    this.processLoadQueue();
+    
+    // Update entities
+    this.updateEntities(deltaTime);
+    
+    // Unload distant chunks
+    this.unloadDistantChunks();
+  }
+  
+  /** Process chunk load queue */
+  private processLoadQueue(): void {
+    // Sort by priority
+    this.loadQueue.sort((a, b) => a.priority - b.priority);
+    
+    // Process up to 4 chunks per frame
+    for (let i = 0; i < Math.min(4, this.loadQueue.length); i++) {
+      const request = this.loadQueue.shift()!;
+      const key = chunkKey(request.position);
+      
+      if (this.chunks.has(key)) {
+        const chunk = this.chunks.get(key)!;
+        chunk.lastAccessed = Date.now();
+        this.loadedChunks.add(key);
+        request.callback?.(chunk);
+      } else {
+        // Generate chunk
+        const chunk = this.generator.generateChunk(request.position);
+        this.chunks.set(key, chunk);
+        this.loadedChunks.add(key);
+        request.callback?.(chunk);
+      }
+    }
+  }
+  
+  /** Load chunks around a position */
+  async loadChunksAround(center: ChunkPos, radius: number): Promise<void> {
+    const requests: ChunkLoadRequest[] = [];
+    
+    for (let dx = -radius; dx <= radius; dx++) {
+      for (let dz = -radius; dz <= radius; dz++) {
+        const dist = Math.max(Math.abs(dx), Math.abs(dz));
+        const pos = { x: center.x + dx, z: center.z + dz };
+        const key = chunkKey(pos);
+        
+        if (!this.chunks.has(key) && !this.loadedChunks.has(key)) {
+          let priority: ChunkPriority;
+          if (dist <= 2) priority = ChunkPriority.HIGH;
+          else if (dist <= 4) priority = ChunkPriority.NORMAL;
+          else priority = ChunkPriority.LOW;
+          
+          requests.push({ position: pos, priority });
+        }
+      }
+    }
+    
+    this.loadQueue.push(...requests);
+  }
+  
+  /** Update player position and load/unload chunks */
+  setPlayerPosition(pos: Vec3): void {
+    this.playerPosition = pos;
+    const newChunkPos = worldToChunkPos(Math.floor(pos.x), Math.floor(pos.z));
+    
+    if (newChunkPos.x !== this.playerChunkPos.x || newChunkPos.z !== this.playerChunkPos.z) {
+      this.playerChunkPos = newChunkPos;
+      this.loadChunksAround(newChunkPos, this.config.renderDistance);
+    }
+  }
+
+  /** Get player spawn position */
+  getPlayerPosition(): Vec3 {
+    return { ...this.playerPosition };
+  }
+  
+  /** Unload distant chunks */
+  private unloadDistantChunks(): void {
+    const unloadDistance = this.config.renderDistance + 2;
+    
+    for (const [key, chunk] of this.chunks) {
+      const dx = Math.abs(chunk.position.x - this.playerChunkPos.x);
+      const dz = Math.abs(chunk.position.z - this.playerChunkPos.z);
+      const dist = Math.max(dx, dz);
+      
+      if (dist > unloadDistance) {
+        // Save chunk if dirty
+        if (chunk.dirty) {
+          this.saveChunk(chunk);
+        }
+        this.chunks.delete(key);
+        this.loadedChunks.delete(key);
+      }
+    }
+  }
+  
+  /** Save chunk (placeholder for persistence) */
+  private saveChunk(chunk: Chunk): void {
+    // In a real implementation, this would save to IndexedDB or a server
+    const data = chunk.serialize();
+    console.log(`Saving chunk ${chunkKey(chunk.position)} (${data.length} bytes)`);
+  }
+  
+  /** Get chunk at position (generates if needed) */
+  getChunk(pos: ChunkPos): Chunk {
+    const key = chunkKey(pos);
+    let chunk = this.chunks.get(key);
+    
+    if (!chunk) {
+      chunk = this.generator.generateChunk(pos);
+      this.chunks.set(key, chunk);
+      this.loadedChunks.add(key);
+    }
+    
+    chunk.lastAccessed = Date.now();
+    return chunk;
+  }
+  
+  /** Get chunk synchronously (returns null if not loaded) */
+  getChunkSync(pos: ChunkPos): Chunk | null {
+    return this.chunks.get(chunkKey(pos)) ?? null;
+  }
+  
+  /** Get block at world coordinates */
+  getBlock(x: number, y: number, z: number): BlockType {
+    if (y < 0 || y >= CHUNK_HEIGHT) return BlockType.AIR;
+    
+    const chunkPos = worldToChunkPos(x, z);
+    const chunk = this.chunks.get(chunkKey(chunkPos));
+    
+    if (!chunk) {
+      // Return generated block without storing chunk
+      const tempChunk = this.generator.generateChunk(chunkPos);
+      const local = worldToLocal(x, y, z);
+      return tempChunk.getBlock(local.x, local.y, local.z);
+    }
+    
+    const local = worldToLocal(x, y, z);
+    return chunk.getBlock(local.x, local.y, local.z);
+  }
+  
+  /** Set block at world coordinates */
+  setBlock(x: number, y: number, z: number, type: BlockType): boolean {
+    if (y < 0 || y >= CHUNK_HEIGHT) return false;
+    
+    const chunkPos = worldToChunkPos(x, z);
+    const chunk = this.getChunk(chunkPos);
+    const local = worldToLocal(x, y, z);
+    
+    const oldType = chunk.getBlock(local.x, local.y, local.z);
+    if (oldType === type) return false;
+    
+    const changed = chunk.setBlock(local.x, local.y, local.z, type);
+    
+    if (changed) {
+      // Keep interactive blocks usable immediately after placement.
+      if (type === BlockType.AIR) {
+        this.removeBlockEntity(x, y, z);
+      } else if (type === BlockType.CHEST || type === BlockType.FURNACE || type === BlockType.CRAFTING_TABLE) {
+        const size = type === BlockType.CHEST ? 27 : type === BlockType.FURNACE ? 3 : 9;
+        this.setBlockEntity(x, y, z, {
+          type, x, y, z,
+          data: { inventory: new Array(size).fill(null) },
+        });
+      }
+      // Notify callbacks
+      for (const callback of this.blockChangeCallbacks) {
+        callback(x, y, z, oldType, type);
+      }
+      
+      // Update neighbor chunks if on border
+      this.updateNeighborChunks(chunkPos, local.x, local.z);
+    }
+    
+    return changed;
+  }
+  
+  /** Update neighbor chunks when block changes on border */
+  private updateNeighborChunks(chunkPos: ChunkPos, localX: number, localZ: number): void {
+    const neighbors: ChunkPos[] = [];
+    
+    if (localX === 0) neighbors.push({ x: chunkPos.x - 1, z: chunkPos.z });
+    if (localX === CHUNK_SIZE - 1) neighbors.push({ x: chunkPos.x + 1, z: chunkPos.z });
+    if (localZ === 0) neighbors.push({ x: chunkPos.x, z: chunkPos.z - 1 });
+    if (localZ === CHUNK_SIZE - 1) neighbors.push({ x: chunkPos.x, z: chunkPos.z + 1 });
+    
+    for (const neighbor of neighbors) {
+      const key = chunkKey(neighbor);
+      if (this.chunks.has(key)) {
+        this.chunks.get(key)!.dirty = true;
+      }
+    }
+  }
+  
+  /** Get block entity */
+  getBlockEntity(x: number, y: number, z: number): BlockEntity | null {
+    const key = `${x},${y},${z}`;
+    return this.blockEntities.get(key) ?? null;
+  }
+  
+  /** Set block entity */
+  setBlockEntity(x: number, y: number, z: number, entity: BlockEntity): void {
+    const key = `${x},${y},${z}`;
+    this.blockEntities.set(key, entity);
+  }
+  
+  /** Remove block entity */
+  removeBlockEntity(x: number, y: number, z: number): void {
+    const key = `${x},${y},${z}`;
+    this.blockEntities.delete(key);
+  }
+  
+  /** Get biome at position */
+  getBiome(x: number, z: number): BiomeType {
+    const chunkPos = worldToChunkPos(x, z);
+    const chunk = this.chunks.get(chunkKey(chunkPos));
+    
+    if (!chunk) {
+      return this.generator.getBiome(x, z);
+    }
+    
+    const local = worldToLocal(x, 0, z);
+    return chunk.getBiome(local.x, local.z);
+  }
+  
+  /** Get light level (simplified) */
+  getLightLevel(x: number, y: number, z: number): number {
+    const skyLight = this.getSkyLight(x, y, z);
+    const blockLight = this.getBlockLight(x, y, z);
+    return Math.max(skyLight, blockLight);
+  }
+  
+  /** Get sky light level */
+  getSkyLight(x: number, y: number, z: number): number {
+    // Simplified: full sunlight above ground, decreases underground
+    if (y >= CHUNK_HEIGHT - 10) return 15;
+    
+    // Check for blocks above
+    for (let yy = y + 1; yy < CHUNK_HEIGHT; yy++) {
+      const block = this.getBlock(x, yy, z);
+      if (block !== BlockType.AIR && !isTransparentBlock(block)) {
+        return 0;
+      }
+    }
+    
+    // Time-based
+    if (this.timeOfDay < 12000) {
+      return 15; // Day
+    } else if (this.timeOfDay < 13000) {
+      return Math.floor(15 * (13000 - this.timeOfDay) / 1000); // Sunset
+    } else if (this.timeOfDay < 23000) {
+      return 4; // Night (moonlight)
+    } else {
+      return Math.floor(15 * (this.timeOfDay - 23000) / 1000); // Sunrise
+    }
+  }
+  
+  /** Get block light level */
+  getBlockLight(x: number, y: number, z: number): number {
+    // Check adjacent blocks for light sources
+    let maxLight = 0;
+    const luminousBlocks: [number, number, number][] = [
+      [x+1, y, z], [x-1, y, z],
+      [x, y+1, z], [x, y-1, z],
+      [x, y, z+1], [x, y, z-1],
+    ];
+    
+    for (const [bx, by, bz] of luminousBlocks) {
+      const block = this.getBlock(bx, by, bz);
+      const def = getBlockDefinition(block);
+      if (def?.luminosity) {
+        maxLight = Math.max(maxLight, def.luminosity - 1);
+      }
+    }
+    
+    // Check current block
+    const current = this.getBlock(x, y, z);
+    const def = getBlockDefinition(current);
+    if (def?.luminosity) {
+      maxLight = Math.max(maxLight, def.luminosity);
+    }
+    
+    return maxLight;
+  }
+  
+  /** Get block hardness */
+  getBlockHardness(x: number, y: number, z: number): number {
+    const block = this.getBlock(x, y, z);
+    return getBlockHardness(block);
+  }
+  
+  /** Break block (survival mode) */
+  breakBlock(x: number, y: number, z: number, toolType?: string, toolLevel: number = 0): ItemStack[] {
+    const block = this.getBlock(x, y, z);
+    if (block === BlockType.AIR) return [];
+    
+    const def = getBlockDefinition(block);
+    if (!def) return [];
+    
+    // Check if can harvest
+    const canHarvest = def.toolType ? 
+      (toolType === def.toolType && toolLevel >= (def.toolLevel || 0)) : true;
+    
+    const drops: ItemStack[] = [];
+    
+    if (canHarvest && def.drops) {
+      for (const drop of def.drops) {
+        if (Math.random() < drop.chance) {
+          drops.push({ type: drop.item, count: drop.count });
+        }
+      }
+    } else if (!canHarvest && def.drops) {
+      // No drops if wrong tool (except for some blocks)
+    }
+    
+    // Set to air
+    this.setBlock(x, y, z, BlockType.AIR);
+    
+    // Remove block entity if any
+    this.removeBlockEntity(x, y, z);
+    
+    return drops;
+  }
+  
+  /** Place block */
+  placeBlock(x: number, y: number, z: number, type: BlockType, playerRotation?: Vec3): boolean {
+    const def = getBlockDefinition(type);
+    if (!def) return false;
+    
+    // Check if can place (not inside another block)
+    const current = this.getBlock(x, y, z);
+    if (current !== BlockType.AIR && isSolidBlock(current)) return false;
+    
+    // Handle special placements (rotation, etc.)
+    // For now, just place the block
+    return this.setBlock(x, y, z, type);
+  }
+  
+  /** Raycast from position in direction */
+  raycast(origin: Vec3, direction: Vec3, maxDistance: number = 5): { x: number; y: number; z: number; face: number } | null {
+    // Simple DDA raycasting
+    const step = 0.05;
+    let distance = 0;
+    
+    while (distance < maxDistance) {
+      const x = origin.x + direction.x * distance;
+      const y = origin.y + direction.y * distance;
+      const z = origin.z + direction.z * distance;
+      
+      const blockX = Math.floor(x);
+      const blockY = Math.floor(y);
+      const blockZ = Math.floor(z);
+      
+      const block = this.getBlock(blockX, blockY, blockZ);
+      if (block !== BlockType.AIR && isSolidBlock(block)) {
+        // Determine face
+        let face = 0;
+        const prevX = x - direction.x * step;
+        const prevY = y - direction.y * step;
+        const prevZ = z - direction.z * step;
+        
+        if (Math.floor(prevX) !== blockX) face = direction.x > 0 ? 4 : 5;
+        else if (Math.floor(prevY) !== blockY) face = direction.y > 0 ? 1 : 0;
+        else face = direction.z > 0 ? 2 : 3;
+        
+        return { x: blockX, y: blockY, z: blockZ, face };
+      }
+      
+      distance += step;
+    }
+    
+    return null;
+  }
+  
+  /** Get adjacent block position for placing */
+  getPlacePosition(origin: Vec3, direction: Vec3, maxDistance: number = 5): { x: number; y: number; z: number } | null {
+    const hit = this.raycast(origin, direction, maxDistance);
+    if (!hit) return null;
+    
+    // Return position adjacent to hit face
+    switch (hit.face) {
+      case 0: return { x: hit.x, y: hit.y + 1, z: hit.z }; // Top
+      case 1: return { x: hit.x, y: hit.y - 1, z: hit.z }; // Bottom
+      case 2: return { x: hit.x, y: hit.y, z: hit.z - 1 }; // North
+      case 3: return { x: hit.x, y: hit.y, z: hit.z + 1 }; // South
+      case 4: return { x: hit.x - 1, y: hit.y, z: hit.z }; // West
+      case 5: return { x: hit.x + 1, y: hit.y, z: hit.z }; // East
+    }
+    return null;
+  }
+  
+  // Entity management
+  /** Spawn entity */
+  spawnEntity(entity: Omit<Entity, 'id'>): Entity {
+    const id = this.nextEntityId++;
+    const fullEntity: Entity = { ...entity, id };
+    this.entities.set(id, fullEntity);
+    
+    for (const callback of this.entityChangeCallbacks) {
+      callback(fullEntity, true);
+    }
+    
+    return fullEntity;
+  }
+  
+  /** Remove entity */
+  removeEntity(id: number): void {
+    const entity = this.entities.get(id);
+    if (entity) {
+      this.entities.delete(id);
+      for (const callback of this.entityChangeCallbacks) {
+        callback(entity, false);
+      }
+    }
+  }
+  
+  /** Get entity by ID */
+  getEntity(id: number): Entity | null {
+    return this.entities.get(id) ?? null;
+  }
+  
+  /** Get all entities */
+  getEntities(): Entity[] {
+    return Array.from(this.entities.values());
+  }
+  
+  /** Get entities in radius */
+  getEntitiesInRadius(pos: Vec3, radius: number): Entity[] {
+    const radiusSq = radius * radius;
+    return Array.from(this.entities.values()).filter(e => {
+      const dx = e.position.x - pos.x;
+      const dy = e.position.y - pos.y;
+      const dz = e.position.z - pos.z;
+      return dx * dx + dy * dy + dz * dz <= radiusSq;
+    });
+  }
+  
+  /** Set player entity */
+  setPlayerEntity(entity: Entity): void {
+    this.playerEntityId = entity.id;
+    this.entities.set(entity.id, entity);
+  }
+  
+  /** Get player entity */
+  getPlayerEntity(): Entity | null {
+    if (this.playerEntityId < 0) return null;
+    return this.entities.get(this.playerEntityId) ?? null;
+  }
+  
+  /** Update all entities */
+  private updateEntities(deltaTime: number): void {
+    for (const entity of this.entities.values()) {
+      this.updateEntity(entity, deltaTime);
+    }
+  }
+  
+  /** Update single entity */
+  private updateEntity(entity: Entity, deltaTime: number): void {
+    // Apply gravity
+    if (!entity.onGround) {
+      entity.velocity.y -= 9.81 * deltaTime * 0.08; // Minecraft gravity
+    }
+    
+    // Apply velocity
+    entity.position.x += entity.velocity.x * deltaTime;
+    entity.position.y += entity.velocity.y * deltaTime;
+    entity.position.z += entity.velocity.z * deltaTime;
+    
+    // Simple collision with blocks
+    this.resolveCollisions(entity);
+    
+    // Update age
+    entity.age++;
+    
+    // Entity-specific AI would go here
+  }
+  
+  /** Simple collision resolution */
+  private resolveCollisions(entity: Entity): void {
+    const radius = 0.3;
+    const height = 1.8;
+    
+    entity.onGround = false;
+    
+    // Check Y collision
+    const minY = Math.floor(entity.position.y);
+    const maxY = Math.floor(entity.position.y + height);
+    const minX = Math.floor(entity.position.x - radius);
+    const maxX = Math.floor(entity.position.x + radius);
+    const minZ = Math.floor(entity.position.z - radius);
+    const maxZ = Math.floor(entity.position.z + radius);
+    
+    // Ground check
+    for (let x = minX; x <= maxX; x++) {
+      for (let z = minZ; z <= maxZ; z++) {
+        const block = this.getBlock(x, minY - 1, z);
+        if (block !== BlockType.AIR && isSolidBlock(block)) {
+          entity.onGround = true;
+          if (entity.position.y < minY) {
+            entity.position.y = minY;
+            entity.velocity.y = 0;
+          }
+        }
+      }
+    }
+    
+    // Ceiling check
+    for (let x = minX; x <= maxX; x++) {
+      for (let z = minZ; z <= maxZ; z++) {
+        const block = this.getBlock(x, maxY + 1, z);
+        if (block !== BlockType.AIR && isSolidBlock(block)) {
+          if (entity.position.y + height > maxY + 1) {
+            entity.position.y = maxY + 1 - height;
+            entity.velocity.y = 0;
+          }
+        }
+      }
+    }
+    
+    // Horizontal collision (simplified)
+    // X axis
+    for (let y = minY; y <= maxY; y++) {
+      for (let z = minZ; z <= maxZ; z++) {
+        const block = this.getBlock(maxX + 1, y, z);
+        if (block !== BlockType.AIR && isSolidBlock(block)) {
+          if (entity.position.x + radius > maxX + 1) {
+            entity.position.x = maxX + 1 - radius;
+            entity.velocity.x = 0;
+          }
+        }
+        const block2 = this.getBlock(minX - 1, y, z);
+        if (block2 !== BlockType.AIR && isSolidBlock(block2)) {
+          if (entity.position.x - radius < minX) {
+            entity.position.x = minX + radius;
+            entity.velocity.x = 0;
+          }
+        }
+      }
+    }
+    
+    // Z axis
+    for (let y = minY; y <= maxY; y++) {
+      for (let x = minX; x <= maxX; x++) {
+        const block = this.getBlock(x, y, maxZ + 1);
+        if (block !== BlockType.AIR && isSolidBlock(block)) {
+          if (entity.position.z + radius > maxZ + 1) {
+            entity.position.z = maxZ + 1 - radius;
+            entity.velocity.z = 0;
+          }
+        }
+        const block2 = this.getBlock(x, y, minZ - 1);
+        if (block2 !== BlockType.AIR && isSolidBlock(block2)) {
+          if (entity.position.z - radius < minZ) {
+            entity.position.z = minZ + radius;
+            entity.velocity.z = 0;
+          }
+        }
+      }
+    }
+  }
+  
+  // Time/Weather
+  getTimeOfDay(): number { return this.timeOfDay; }
+  getDayTime(): number { return this.dayTime; }
+  getMoonPhase(): number { return this.moonPhase; }
+  isRaining(): boolean { return this.raining; }
+  isThundering(): boolean { return this.thundering; }
+  
+  setTimeOfDay(time: number): void { this.timeOfDay = time % 24000; }
+  setRaining(raining: boolean): void { this.raining = raining; }
+  setThundering(thundering: boolean): void { this.thundering = thundering; }
+  
+  // Callbacks
+  onBlockChange(callback: BlockChangeCallback): () => void {
+    this.blockChangeCallbacks.add(callback);
+    return () => this.blockChangeCallbacks.delete(callback);
+  }
+  
+  onEntityChange(callback: EntityChangeCallback): () => void {
+    this.entityChangeCallbacks.add(callback);
+    return () => this.entityChangeCallbacks.delete(callback);
+  }
+  
+  /** Get loaded chunk count */
+  getLoadedChunkCount(): number {
+    return this.chunks.size;
+  }
+  
+  /** Get chunk at world position */
+  getChunkAt(x: number, z: number): Chunk | null {
+    return this.getChunkSync(worldToChunkPos(x, z));
+  }
+  
+  /** Check if chunk is loaded */
+  isChunkLoaded(pos: ChunkPos): boolean {
+    return this.chunks.has(chunkKey(pos));
+  }
+  
+  /** Force load chunk */
+  async forceLoadChunk(pos: ChunkPos): Promise<Chunk> {
+    return new Promise((resolve) => {
+      this.loadQueue.push({
+        position: pos,
+        priority: ChunkPriority.IMMEDIATE,
+        callback: (chunk) => resolve(chunk!),
+      });
+    });
+  }
+}

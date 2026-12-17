@@ -1,0 +1,614 @@
+import * as THREE from 'three';
+import { WorldManager, WorldConfig } from './world/world';
+import { BlockRenderer } from './rendering/renderer';
+import { MobRenderer } from './rendering/entities';
+import { PlayerController } from './player/controller';
+import { createHUD, updateHUD, updateDebugOverlay, toggleDebugOverlay, addChatMessage, showDeathScreen, showPauseMenu, hidePauseMenu } from './ui/hud';
+import { InventoryUI } from './ui/inventory';
+import { createBlockEntityUI, BlockEntityUI } from './ui/blockEntityUI';
+import { redstoneSim } from './redstone';
+import { updateMobs } from './mobs';
+import { PlayerState, GameMode, BlockType, Vec3, ItemStack, FaceDirection } from './types';
+
+/** Game class - main entry point */
+export class Game {
+  private canvas!: HTMLCanvasElement;
+  private renderer!: THREE.WebGLRenderer;
+  private scene!: THREE.Scene;
+  private camera!: THREE.PerspectiveCamera;
+  
+  private world!: WorldManager;
+  private blockRenderer!: BlockRenderer;
+  private mobRenderer!: MobRenderer;
+  private player!: PlayerController;
+  private redstoneTimer: number = 0;
+  
+  private hudContainer!: HTMLElement;
+  private inventoryUI: InventoryUI | null = null;
+private blockEntityUI: BlockEntityUI | null = null;
+private blockEntityOpen: boolean = false;
+  
+  private clock!: THREE.Clock;
+  private lastTime: number = 0;
+  private fps: number = 60;
+  private frameCount: number = 0;
+  private fpsUpdateTime: number = 0;
+  
+  // State
+  private isRunning: boolean = false;
+  private isPaused: boolean = false;
+  private debugMode: boolean = false;
+  private inventoryOpen: boolean = false;
+  
+  // Settings
+  private settings = {
+    renderDistance: 5,
+    fov: 70,
+    sensitivity: 1.0,
+    vsync: true,
+    fullscreen: false,
+  };
+  
+  constructor(canvas: HTMLCanvasElement) {
+    this.canvas = canvas;
+    
+    this.initThreeJS();
+    this.initWorld();
+    this.initRenderer();
+    this.initPlayer();
+    this.initHUD();
+    this.initEventListeners();
+    
+    this.start();
+  }
+  
+  /** Initialize Three.js */
+  private initThreeJS(): void {
+    // Renderer
+    this.renderer = new THREE.WebGLRenderer({
+      canvas: this.canvas,
+      antialias: false,
+      alpha: false,
+      powerPreference: 'high-performance',
+    });
+    this.renderer.setSize(window.innerWidth, window.innerHeight);
+    this.renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+    this.renderer.shadowMap.enabled = false; // Disable for performance
+    this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
+    this.renderer.toneMappingExposure = 1.0;
+    
+    // Scene
+    this.scene = new THREE.Scene();
+    this.scene.background = new THREE.Color(0x87ceeb); // Sky blue
+    this.scene.fog = new THREE.Fog(0x87ceeb, 10, 256);
+    
+    // Camera
+    this.camera = new THREE.PerspectiveCamera(
+      this.settings.fov,
+      window.innerWidth / window.innerHeight,
+      0.05, // Near
+      512   // Far
+    );
+    
+    // Lighting
+    const sunLight = new THREE.DirectionalLight(0xffffff, 1.2);
+    sunLight.position.set(100, 200, 100);
+    sunLight.castShadow = false;
+    this.scene.add(sunLight);
+    
+    const ambientLight = new THREE.AmbientLight(0xffffff, 0.4);
+    this.scene.add(ambientLight);
+    
+    // Moon light (for night)
+    const moonLight = new THREE.DirectionalLight(0xaaaaee, 0.1);
+    moonLight.position.set(-100, 150, -100);
+    this.scene.add(moonLight);
+    
+    // Store lights for time updates
+    (this.scene as any).sunLight = sunLight;
+    (this.scene as any).moonLight = moonLight;
+  }
+  
+  /** Initialize world */
+  private initWorld(): void {
+    const seedParam = new URLSearchParams(window.location.search).get('seed');
+    const config: Partial<WorldConfig> = {
+      seed: seedParam !== null && Number.isFinite(Number(seedParam)) ? Number(seedParam) : Date.now(),
+      renderDistance: this.settings.renderDistance,
+      simulationDistance: 4,
+      generateStructures: true,
+    };
+    
+    this.world = new WorldManager(config);
+  }
+  
+  /** Initialize block renderer */
+  private initRenderer(): void {
+    this.blockRenderer = new BlockRenderer(this.scene, this.camera, this.renderer);
+    this.mobRenderer = new MobRenderer(this.scene);
+  }
+  
+  /** Initialize player controller */
+  private initPlayer(): void {
+    this.player = new PlayerController(this.world, this.camera, this.renderer);
+    
+    // Set up callbacks
+    this.player.setOnBlockBreak((x, y, z, drops) => {
+      addChatMessage(this.hudContainer, `Broke block at ${x}, ${y}, ${z}`, 'system');
+    });
+    
+    this.player.setOnBlockPlace((x, y, z, type) => {
+      // Block placed
+    });
+    
+    this.player.setOnBlockInteract((x, y, z, type) => {
+      this.openBlockEntityUI(type, x, y, z);
+    });
+    
+    this.player.setOnInventoryChange(() => {
+      this.updateHUD();
+    });
+    
+    this.player.setOnHealthChange((health) => {
+      this.updateHUD();
+      if (health <= 0) {
+        this.onDeath();
+      }
+    });
+    
+    this.player.setOnHungerChange((hunger) => {
+      this.updateHUD();
+    });
+    
+    this.player.setOnExperienceChange((exp, level) => {
+      this.updateHUD();
+    });
+  }
+  
+  /** Initialize HUD */
+  private initHUD(): void {
+    this.hudContainer = createHUD();
+    document.body.appendChild(this.hudContainer);
+    
+    // Initial HUD update
+    this.updateHUD();
+  }
+  
+  /** Initialize event listeners */
+  private initEventListeners(): void {
+    // Window resize
+    window.addEventListener('resize', () => this.onResize());
+    
+    // Fullscreen
+    document.addEventListener('fullscreenchange', () => {
+      this.settings.fullscreen = document.fullscreenElement === this.canvas;
+    });
+    
+    // Keyboard shortcuts
+    document.addEventListener('keydown', (e) => {
+      // Ignore if typing in input
+      if (e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement) return;
+      
+      switch (e.key) {
+        case 'Escape':
+          if (this.blockEntityOpen) {
+            this.closeBlockEntityUI();
+          } else if (this.inventoryOpen) {
+            this.closeInventory();
+          } else {
+            this.togglePause();
+          }
+          break;
+        case 'e':
+        case 'E':
+          if (!this.isPaused) {
+            if (this.blockEntityOpen) this.closeBlockEntityUI();
+            else this.toggleInventory();
+          }
+          break;
+        case 'f3':
+        case 'F3':
+          this.debugMode = !this.debugMode;
+          toggleDebugOverlay(this.hudContainer, this.debugMode);
+          break;
+        case 'f5':
+        case 'F5':
+          // Toggle perspective (not implemented)
+          break;
+        case 'f11':
+        case 'F11':
+          e.preventDefault();
+          this.toggleFullscreen();
+          break;
+        case 't':
+        case 'T':
+          // Chat (not fully implemented)
+          break;
+        case '/':
+          // Commands (not implemented)
+          break;
+        case '1': case '2': case '3': case '4': case '5':
+        case '6': case '7': case '8': case '9':
+          // Hotbar selection handled by player controller
+          break;
+      }
+    });
+    
+    // Prevent context menu
+    this.canvas.addEventListener('contextmenu', (e) => e.preventDefault());
+
+    // Hide the getting-started prompt once the player captures the mouse.
+    document.addEventListener('pointerlockchange', () => {
+      const hint = document.getElementById('play-hint');
+      if (hint) hint.classList.toggle('hidden', document.pointerLockElement === this.canvas);
+    });
+  }
+  
+  /** Start game loop */
+  private start(): void {
+    this.isRunning = true;
+    
+    // Initialize world asynchronously
+    this.world.initialize().then(() => {
+      this.clock = new THREE.Clock();
+      this.clock.start();
+      
+      // Set player position to world spawn position
+      const spawnPos = this.world.getPlayerPosition();
+      this.player.setPosition(spawnPos);
+      
+      // Force first frame to have small deltaTime
+      this.clock.getDelta(); // Reset deltaTime
+      
+      this.animate();
+    }).catch(err => {
+      console.error('World initialization failed:', err);
+    });
+  }
+  
+  /** Main animation loop */
+  private animate = (): void => {
+    if (!this.isRunning) return;
+    
+    requestAnimationFrame(this.animate);
+    
+    const deltaTime = Math.min(this.clock.getDelta(), 0.1); // Cap at 100ms to avoid huge physics steps
+    const elapsedTime = this.clock.getElapsedTime();
+    
+    // Calculate FPS
+    this.frameCount++;
+    if (elapsedTime - this.fpsUpdateTime >= 1) {
+      this.fps = this.frameCount;
+      this.frameCount = 0;
+      this.fpsUpdateTime = elapsedTime;
+    }
+    
+    if (!this.isPaused && !this.inventoryOpen && !this.blockEntityOpen) {
+      // Update player and block targeting
+      this.player.update(deltaTime);
+      this.updateBlockHighlight();
+      
+      // Update world
+      this.world.update(deltaTime);
+      
+      // Redstone simulation, throttled to four evaluations per second
+      this.redstoneTimer += deltaTime;
+      if (this.redstoneTimer >= 0.25) {
+        redstoneSim.update(this.world);
+        this.redstoneTimer = 0;
+      }
+      
+      // Mobs (capped spawning at night, chase player, attack on contact)
+      updateMobs(this.world, {
+        getPlayerPosition: () => this.player.getState().position,
+        damagePlayer: (amount: number) => this.player.damage(amount),
+      }, deltaTime);
+      this.mobRenderer.update(this.world.getEntities());
+      
+      // Update chunk meshes
+      this.updateChunkMeshes();
+      
+      // Update sky/lighting based on time
+      this.updateSky();
+    }
+    
+    // Render block meshes
+    this.blockRenderer.render(elapsedTime);
+    
+    // Render scene
+    this.renderer.render(this.scene, this.camera);
+    
+    // Update HUD
+    this.updateHUD(elapsedTime);
+    
+    // Update debug overlay
+    if (this.debugMode) {
+      updateDebugOverlay(this.player.getState(), {
+        chunksLoaded: this.world.getLoadedChunkCount(),
+        drawCalls: this.blockRenderer.stats.drawCalls,
+        triangles: this.blockRenderer.stats.triangles,
+        fps: this.fps,
+        msPerFrame: deltaTime * 1000,
+      }, this.hudContainer);
+    }
+  };
+  
+  /** Outline the block the player is actually aiming at. */
+  private updateBlockHighlight(): void {
+    const position = this.player.getState().position;
+    const origin = new THREE.Vector3(position.x, position.y + 1.62, position.z);
+    const direction = new THREE.Vector3();
+    this.camera.getWorldDirection(direction);
+    const hit = this.world.raycast(origin, direction, 5);
+    if (hit) this.blockRenderer.showHighlight(hit, hit.face as FaceDirection);
+    else this.blockRenderer.hideHighlight();
+  }
+
+  /** Update chunk meshes */
+  private updateChunkMeshes(): void {
+    // Get loaded chunks and update their meshes
+    // In a real implementation, this would be more efficient
+    // For now, update all loaded chunks
+    const chunks = (this.world as any).chunks as Map<string, any>;
+    if (chunks) {
+      for (const chunk of chunks.values()) {
+        // Check if chunk or any section is meshDirty
+        let needsUpdate = chunk.dirty;
+        if (!needsUpdate && chunk.sections) {
+          for (const section of chunk.sections) {
+            if (section && section.meshDirty) {
+              needsUpdate = true;
+              break;
+            }
+          }
+        }
+        if (needsUpdate) {
+          this.blockRenderer.updateChunk(chunk);
+          // Mark sections as no longer meshDirty after update
+          if (chunk.sections) {
+            for (const section of chunk.sections) {
+              if (section) section.meshDirty = false;
+            }
+          }
+          chunk.dirty = false;
+        }
+      }
+    }
+  }
+  
+  /** Update sky and lighting based on time */
+  private updateSky(): void {
+    const timeOfDay = this.world.getTimeOfDay();
+    const dayProgress = timeOfDay / 24000;
+    
+    // Sun position
+    const sunAngle = dayProgress * Math.PI * 2 - Math.PI / 2;
+    const sunHeight = Math.sin(sunAngle);
+    const sunX = Math.cos(sunAngle);
+    
+    const sunLight = (this.scene as any).sunLight;
+    const moonLight = (this.scene as any).moonLight;
+    
+    if (sunLight) {
+      sunLight.position.set(sunX * 100, sunHeight * 200, 100);
+      sunLight.intensity = Math.max(0, sunHeight) * 1.2 + 0.1;
+      sunLight.color.setHSL(0.1, 0.5, 0.5 + Math.max(0, sunHeight) * 0.3);
+    }
+    
+    if (moonLight) {
+      moonLight.position.set(-sunX * 100, -sunHeight * 150, -100);
+      moonLight.intensity = Math.max(0, -sunHeight) * 0.2 + 0.05;
+    }
+    
+    // Sky color
+    const skyColor = new THREE.Color();
+    if (sunHeight > 0.2) {
+      // Day
+      skyColor.setHSL(0.55, 0.7, 0.7 + sunHeight * 0.2);
+    } else if (sunHeight > -0.2) {
+      // Sunset/sunrise
+      const t = (sunHeight + 0.2) / 0.4;
+      skyColor.setHSL(0.05, 0.8, 0.4 + t * 0.3);
+    } else {
+      // Night
+      skyColor.setHSL(0.65, 0.3, 0.1);
+    }
+    
+    this.scene.background = skyColor;
+    if (this.scene.fog) {
+      this.scene.fog.color = skyColor;
+    }
+  }
+  
+  /** Update HUD */
+  private updateHUD(elapsedTime?: number): void {
+    updateHUD(this.player.getState(), this.hudContainer);
+  }
+  
+  /** Toggle pause menu */
+  private togglePause(): void {
+    this.isPaused = !this.isPaused;
+    
+    if (this.isPaused) {
+      showPauseMenu(this.hudContainer, 
+        () => this.togglePause(), // resume
+        () => this.quitToTitle()  // quit
+      );
+      document.exitPointerLock();
+    } else {
+      hidePauseMenu(this.hudContainer);
+      try { this.canvas.requestPointerLock()?.catch(() => {}); } catch { /* embedded fallback */ }
+    }
+  }
+  
+  /** Toggle inventory */
+  private toggleInventory(): void {
+    if (this.inventoryOpen) {
+      this.closeInventory();
+    } else {
+      this.openInventory();
+    }
+  }
+  
+  /** Open inventory */
+  private openInventory(): void {
+    this.inventoryOpen = true;
+    this.inventoryUI = new InventoryUI(this.player.getState().inventory);
+    this.inventoryUI.setOnClose(() => {
+      this.inventoryOpen = false;
+      this.inventoryUI = null;
+    });
+    this.inventoryUI.setOnChange(() => {
+      this.updateHUD();
+    });
+    document.exitPointerLock();
+  }
+  
+  /** Close inventory */
+  private closeInventory(): void {
+    if (this.inventoryUI) {
+      this.inventoryUI.close();
+      this.inventoryUI = null;
+    }
+    this.inventoryOpen = false;
+    try { this.canvas.requestPointerLock()?.catch(() => {}); } catch { /* embedded fallback */ }
+  }
+
+  /** Open block entity UI (chest, furnace, crafting table) */
+  private openBlockEntityUI(blockType: BlockType, x: number, y: number, z: number): void {
+    if (this.blockEntityOpen) return;
+    
+    const blockEntity = this.world.getBlockEntity(x, y, z);
+    if (!blockEntity) return;
+    
+    // Initialize inventory if needed
+    if (!blockEntity.data.inventory) {
+      let size = 0;
+      switch (blockType) {
+        case BlockType.CHEST:
+          size = 27;
+          break;
+        case BlockType.FURNACE:
+          size = 3;
+          break;
+        case BlockType.CRAFTING_TABLE:
+          size = 9;
+          break;
+        default:
+          return;
+      }
+      blockEntity.data.inventory = new Array(size).fill(null);
+    }
+    
+    this.blockEntityOpen = true;
+    this.blockEntityUI = createBlockEntityUI(blockEntity, this.player.getState().inventory);
+    
+    if (!this.blockEntityUI) return;
+    
+    this.blockEntityUI.setOnClose(() => {
+      this.blockEntityOpen = false;
+      this.blockEntityUI = null;
+      try { this.canvas.requestPointerLock()?.catch(() => {}); } catch { /* embedded fallback */ }
+    });
+    this.blockEntityUI.setOnChange(() => {
+      this.updateHUD();
+    });
+    document.exitPointerLock();
+  }
+  
+  /** Close block entity UI */
+  private closeBlockEntityUI(): void {
+    if (this.blockEntityUI) {
+      this.blockEntityUI.close();
+      this.blockEntityUI = null;
+    }
+    this.blockEntityOpen = false;
+    try { this.canvas.requestPointerLock()?.catch(() => {}); } catch { /* embedded fallback */ }
+  }
+  
+  /** Handle player death */
+  private onDeath(): void {
+    showDeathScreen(this.hudContainer, () => {
+      // Respawn
+      this.player.getState().health = 20;
+      this.player.getState().hunger = 20;
+      this.player.getState().position = { x: 0, y: 80, z: 0 };
+      this.player.getState().velocity = { x: 0, y: 0, z: 0 };
+      this.updateHUD();
+    });
+  }
+  
+  /** Toggle fullscreen */
+  private toggleFullscreen(): void {
+    if (!document.fullscreenElement) {
+      this.canvas.requestFullscreen().catch(console.error);
+    } else {
+      document.exitFullscreen();
+    }
+  }
+  
+  /** Quit to title screen */
+  private quitToTitle(): void {
+    this.stop();
+    location.reload();
+  }
+  
+  /** Handle window resize */
+  private onResize(): void {
+    const width = window.innerWidth;
+    const height = window.innerHeight;
+    
+    this.camera.aspect = width / height;
+    this.camera.updateProjectionMatrix();
+    
+    this.renderer.setSize(width, height);
+  }
+  
+  /** Stop game */
+  stop(): void {
+    this.isRunning = false;
+    
+    // Cleanup
+    this.blockRenderer.dispose();
+    this.mobRenderer.dispose();
+    this.player.dispose();
+    this.hudContainer.remove();
+    
+    if (this.inventoryUI) {
+      this.inventoryUI.close();
+    }
+  }
+  
+  /** Get player state */
+  getPlayerState() {
+    return this.player.getState();
+  }
+  
+  /** Get world */
+  getWorld() {
+    return this.world;
+  }
+}
+
+/** Initialize game when DOM is ready */
+let game: Game | null = null;
+
+export function initGame(): void {
+  const canvas = document.getElementById('game-canvas') as HTMLCanvasElement;
+  if (!canvas) {
+    console.error('Canvas element not found');
+    return;
+  }
+  
+  game = new Game(canvas);
+  
+  // Expose for debugging
+  (window as any).game = game;
+}
+
+// Auto-init if not in module context
+if (typeof window !== 'undefined' && document.readyState === 'loading') {
+  document.addEventListener('DOMContentLoaded', initGame);
+} else if (typeof window !== 'undefined') {
+  initGame();
+}

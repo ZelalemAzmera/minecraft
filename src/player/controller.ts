@@ -1,0 +1,957 @@
+import * as THREE from 'three';
+import { Vec3, PlayerState, GameMode, BlockType, ItemType, FaceDirection, ItemStack } from '../types';
+import { WorldManager } from '../world/world';
+import { isSolidBlock, getBlockDefinition } from '../world/blocks';
+
+/** Input state */
+export interface InputState {
+  forward: boolean;
+  backward: boolean;
+  left: boolean;
+  right: boolean;
+  jump: boolean;
+  sprint: boolean;
+  sneak: boolean;
+  fly: boolean;
+  mouseX: number;
+  mouseY: number;
+  leftClick: boolean;
+  rightClick: boolean;
+  middleClick: boolean;
+  scrollUp: boolean;
+  scrollDown: boolean;
+  hotbarSlots: boolean[]; // 1-9 keys
+  inventory: boolean;
+  drop: boolean;
+  swapHands: boolean;
+  pickup: boolean;
+  chat: boolean;
+  commands: boolean;
+  screenshot: boolean;
+  togglePerspective: boolean;
+  debug: boolean;
+  fullscreen: boolean;
+}
+
+/** Default input state */
+export const DEFAULT_INPUT: InputState = {
+  forward: false,
+  backward: false,
+  left: false,
+  right: false,
+  jump: false,
+  sprint: false,
+  sneak: false,
+  fly: false,
+  mouseX: 0,
+  mouseY: 0,
+  leftClick: false,
+  rightClick: false,
+  middleClick: false,
+  scrollUp: false,
+  scrollDown: false,
+  hotbarSlots: new Array(9).fill(false),
+  inventory: false,
+  drop: false,
+  swapHands: false,
+  pickup: false,
+  chat: false,
+  commands: false,
+  screenshot: false,
+  togglePerspective: false,
+  debug: false,
+  fullscreen: false,
+};
+
+// Physics constants
+const WALK_SPEED = 4.317; // blocks per second
+const SPRINT_SPEED = 5.612;
+const SNEAK_SPEED = 1.3;
+const FLY_SPEED = 10.0;
+const JUMP_VELOCITY = 8.5;
+const GRAVITY = 24;
+const TERMINAL_VELOCITY = -50;
+const DRAG_AIR = 0.98;
+const DRAG_GROUND = 0.6;
+const DRAG_WATER = 0.8;
+const DRAG_LAVA = 0.5;
+
+/** Player controller */
+export class PlayerController {
+  private world: WorldManager;
+  private camera: THREE.Camera;
+  private renderer: THREE.WebGLRenderer;
+  private input: InputState;
+  private state: PlayerState;
+  
+  // Camera
+  private pitch: number = 0;
+  private yaw: number = 0;
+  private lookDragDistance: number = 0;
+  private cameraHeight: number = 1.62; // Eye height
+  private cameraWidth: number = 0.6;
+  
+  // Interaction
+  private reachDistance: number = 5; // Survival reach
+  private creativeReach: number = 6; // Creative reach
+  private breakProgress: number = 0;
+  private breakingBlock: { x: number; y: number; z: number } | null = null;
+  private lastBreakTime: number = 0;
+  
+  // Bobbing
+  private bobTimer: number = 0;
+  private bobAmount: number = 0;
+  private prevBobAmount: number = 0;
+  
+  // Callbacks
+  private onBlockBreak?: (x: number, y: number, z: number, drops: ItemStack[]) => void;
+  private onBlockPlace?: (x: number, y: number, z: number, type: BlockType) => void;
+  private onBlockInteract?: (x: number, y: number, z: number, type: BlockType) => void;
+  private onInventoryChange?: () => void;
+  private onHealthChange?: (health: number) => void;
+  private onHungerChange?: (hunger: number) => void;
+  private onExperienceChange?: (exp: number, level: number) => void;
+  
+  constructor(
+    world: WorldManager,
+    camera: THREE.Camera,
+    renderer: THREE.WebGLRenderer,
+    initialState?: Partial<PlayerState>
+  ) {
+    this.world = world;
+    this.camera = camera;
+    this.renderer = renderer;
+    this.input = { ...DEFAULT_INPUT };
+    
+    this.state = {
+      position: { x: 0, y: 80, z: 0 },
+      velocity: { x: 0, y: 0, z: 0 },
+      rotation: { x: 0, y: 0, z: 0 },
+      health: 20,
+      maxHealth: 20,
+      hunger: 20,
+      maxHunger: 20,
+      saturation: 5,
+      experience: 0,
+      level: 0,
+      gamemode: GameMode.SURVIVAL,
+      selectedSlot: 0,
+      inventory: {
+        slots: new Array(36).fill(null),
+        size: 36,
+      },
+      isGrounded: false,
+      isSprinting: false,
+      isSneaking: false,
+      isFlying: false,
+      flySpeed: FLY_SPEED,
+      walkSpeed: WALK_SPEED,
+      ...initialState,
+    };
+    
+    // Initialize hotbar with some items
+    this.state.inventory.slots[0] = { type: BlockType.DIRT, count: 64 };
+    this.state.inventory.slots[1] = { type: BlockType.STONE, count: 64 };
+    this.state.inventory.slots[2] = { type: BlockType.WOOD_PLANKS, count: 64 };
+    this.state.inventory.slots[3] = { type: BlockType.CRAFTING_TABLE, count: 1 };
+    this.state.inventory.slots[4] = { type: BlockType.TORCH, count: 64 };
+    this.state.inventory.slots[5] = { type: BlockType.COBBLESTONE, count: 64 };
+    this.state.inventory.slots[6] = { type: ItemType.IRON_PICKAXE, count: 1 };
+    this.state.inventory.slots[7] = { type: ItemType.COOKED_BEEF, count: 16 };
+    this.state.inventory.slots[8] = { type: ItemType.BUCKET, count: 1 };
+    
+    // Set up pointer lock
+    this.setupPointerLock();
+    
+    // Set initial position
+    this.camera.position.set(
+      this.state.position.x,
+      this.state.position.y + this.cameraHeight,
+      this.state.position.z
+    );
+  }
+  
+  /** Set up pointer lock for mouse look */
+  private setupPointerLock(): void {
+    const canvas = this.renderer.domElement;
+    
+    canvas.addEventListener('click', () => {
+      canvas.focus();
+      document.getElementById('play-hint')?.classList.add('hidden');
+      // Embedded browsers may reject pointer lock; focused-canvas mouse look still works.
+      try {
+        const request = canvas.requestPointerLock();
+        if (request && typeof request.catch === 'function') request.catch(() => {});
+      } catch { /* fallback mouse look below */ }
+    });
+
+    // Listen once. onMouseMove accepts pointer lock OR a focused canvas fallback.
+    document.addEventListener('mousemove', this.onMouseMove.bind(this));
+    
+    // Keyboard events
+    document.addEventListener('keydown', this.onKeyDown.bind(this));
+    document.addEventListener('keyup', this.onKeyUp.bind(this));
+    document.addEventListener('mousedown', this.onMouseDown.bind(this));
+    document.addEventListener('mouseup', this.onMouseUp.bind(this));
+    document.addEventListener('wheel', this.onWheel.bind(this));
+    document.addEventListener('contextmenu', (e) => e.preventDefault());
+  }
+  
+  /** Mouse move handler */
+  private onMouseMove(event: MouseEvent): void {
+    const canvas = this.renderer.domElement;
+    const locked = document.pointerLockElement === canvas;
+    // Embedded fallback: right-drag to look. This lets the player lift and re-drag
+    // at screen edges instead of getting stuck when pointer lock is unavailable.
+    if (!locked && (document.activeElement !== canvas || (event.buttons & 2) === 0)) return;
+    if (!locked) this.lookDragDistance += Math.abs(event.movementX) + Math.abs(event.movementY);
+    
+    const sensitivity = 0.002;
+    this.yaw -= event.movementX * sensitivity;
+    this.pitch -= event.movementY * sensitivity;
+    
+    // Clamp pitch
+    this.pitch = Math.max(-Math.PI / 2, Math.min(Math.PI / 2, this.pitch));
+    
+    // Update camera rotation
+    this.updateCameraRotation();
+  }
+  
+  /** Update camera rotation from yaw/pitch */
+  private updateCameraRotation(): void {
+    const quaternion = new THREE.Quaternion();
+    quaternion.setFromEuler(new THREE.Euler(this.pitch, this.yaw, 0, 'YXZ'));
+    this.camera.quaternion.copy(quaternion);
+    
+    this.state.rotation.x = this.pitch;
+    this.state.rotation.y = this.yaw;
+  }
+  
+  /** Key down handler */
+  private onKeyDown(event: KeyboardEvent): void {
+    if (event.target instanceof HTMLInputElement || event.target instanceof HTMLTextAreaElement) return;
+    
+    switch (event.code) {
+      case 'KeyW': this.input.forward = true; break;
+      case 'KeyS': this.input.backward = true; break;
+      case 'KeyA': this.input.left = true; break;
+      case 'KeyD': this.input.right = true; break;
+      case 'Space': this.input.jump = true; break;
+      case 'ShiftLeft': this.input.sprint = true; break;
+      case 'ControlLeft': this.input.sneak = true; break;
+      case 'KeyF': this.input.fly = true; break;
+      case 'KeyE': this.input.inventory = true; break;
+      case 'KeyQ': this.input.drop = true; break;
+      case 'KeyF1': this.input.debug = true; break;
+      case 'KeyF2': this.input.screenshot = true; break;
+      case 'KeyF3': this.input.debug = true; break;
+      case 'KeyF5': this.input.togglePerspective = true; break;
+      case 'KeyT': this.input.chat = true; break;
+      case 'Slash': this.input.commands = true; break;
+      case 'KeyF11': this.input.fullscreen = true; break;
+      
+      // Hotbar slots
+      case 'Digit1': this.input.hotbarSlots[0] = true; this.selectSlot(0); break;
+      case 'Digit2': this.input.hotbarSlots[1] = true; this.selectSlot(1); break;
+      case 'Digit3': this.input.hotbarSlots[2] = true; this.selectSlot(2); break;
+      case 'Digit4': this.input.hotbarSlots[3] = true; this.selectSlot(3); break;
+      case 'Digit5': this.input.hotbarSlots[4] = true; this.selectSlot(4); break;
+      case 'Digit6': this.input.hotbarSlots[5] = true; this.selectSlot(5); break;
+      case 'Digit7': this.input.hotbarSlots[6] = true; this.selectSlot(6); break;
+      case 'Digit8': this.input.hotbarSlots[7] = true; this.selectSlot(7); break;
+      case 'Digit9': this.input.hotbarSlots[8] = true; this.selectSlot(8); break;
+    }
+  }
+  
+  /** Key up handler */
+  private onKeyUp(event: KeyboardEvent): void {
+    switch (event.code) {
+      case 'KeyW': this.input.forward = false; break;
+      case 'KeyS': this.input.backward = false; break;
+      case 'KeyA': this.input.left = false; break;
+      case 'KeyD': this.input.right = false; break;
+      case 'Space': this.input.jump = false; break;
+      case 'ShiftLeft': this.input.sprint = false; break;
+      case 'ControlLeft': this.input.sneak = false; break;
+      case 'KeyF': this.input.fly = false; break;
+      case 'KeyE': this.input.inventory = false; break;
+      case 'KeyQ': this.input.drop = false; break;
+      case 'KeyF1': this.input.debug = false; break;
+      case 'KeyF2': this.input.screenshot = false; break;
+      case 'KeyF3': this.input.debug = false; break;
+      case 'KeyF5': this.input.togglePerspective = false; break;
+      case 'KeyT': this.input.chat = false; break;
+      case 'Slash': this.input.commands = false; break;
+      case 'KeyF11': this.input.fullscreen = false; break;
+    }
+  }
+  
+  /** Mouse down handler */
+  private onMouseDown(event: MouseEvent): void {
+    if (event.button === 0) this.input.leftClick = true;
+    else if (event.button === 1) this.input.middleClick = true;
+    else if (event.button === 2) {
+      this.input.rightClick = true;
+      this.lookDragDistance = 0;
+    }
+  }
+  
+  /** Mouse up handler */
+  private onMouseUp(event: MouseEvent): void {
+    if (event.button === 0) this.input.leftClick = false;
+    else if (event.button === 1) this.input.middleClick = false;
+    // Right click is a one-shot action consumed by handleInteraction. Do not clear it
+    // on mouseup: a fast press/release may both happen before the next frame.
+    // A right-drag is mouse-look, not a placement click.
+    if (event.button === 2) {
+      if (this.lookDragDistance > 5) this.input.rightClick = false;
+      this.lookDragDistance = 0;
+    }
+  }
+  
+  /** Wheel handler */
+  private onWheel(event: WheelEvent): void {
+    event.preventDefault();
+    if (event.deltaY > 0) this.input.scrollDown = true;
+    else if (event.deltaY < 0) this.input.scrollUp = true;
+  }
+  
+  /** Select hotbar slot */
+  selectSlot(slot: number): void {
+    if (slot >= 0 && slot < 9) {
+      this.state.selectedSlot = slot;
+      this.onInventoryChange?.();
+    }
+  }
+  
+  /** Get selected item */
+  getSelectedItem(): ItemStack | null {
+    return this.state.inventory.slots[this.state.selectedSlot] ?? null;
+  }
+  
+  /** Update player physics and position */
+  update(deltaTime: number): void {
+    // Handle sprint toggle
+    if (this.input.sprint && this.state.isGrounded && !this.state.isSneaking) {
+      this.state.isSprinting = true;
+    } else if (!this.input.forward || this.state.isSneaking || !this.state.isGrounded) {
+      this.state.isSprinting = false;
+    }
+    
+    // Handle flying toggle (creative/spectator)
+    if (this.input.fly && (this.state.gamemode === GameMode.CREATIVE || this.state.gamemode === GameMode.SPECTATOR)) {
+      this.state.isFlying = !this.state.isFlying;
+      this.state.velocity.y = 0;
+      this.input.fly = false; // Consume
+    }
+    
+    // Handle gamemode-specific movement
+    if (this.state.gamemode === GameMode.CREATIVE || this.state.gamemode === GameMode.SPECTATOR) {
+      this.updateCreativeMovement(deltaTime);
+    } else {
+      this.updateSurvivalMovement(deltaTime);
+    }
+    
+    // Update world position
+    this.world.setPlayerPosition(this.state.position);
+    
+    // Update camera position
+    this.updateCameraPosition(deltaTime);
+    
+    // Handle block breaking/placing
+    this.handleInteraction();
+    
+    // Handle hotbar scroll
+    if (this.input.scrollUp) {
+      this.selectSlot((this.state.selectedSlot - 1 + 9) % 9);
+      this.input.scrollUp = false;
+    }
+    if (this.input.scrollDown) {
+      this.selectSlot((this.state.selectedSlot + 1) % 9);
+      this.input.scrollDown = false;
+    }
+    
+    // Update bobbing
+    this.updateBobbing(deltaTime);
+  }
+  
+  /** Update movement for survival/adventure mode */
+  private updateSurvivalMovement(deltaTime: number): void {
+    const speed = this.getCurrentSpeed();
+    const forward = new THREE.Vector3();
+    const right = new THREE.Vector3();
+    
+    // Get forward/right vectors from camera
+    this.camera.getWorldDirection(forward);
+    forward.y = 0;
+    forward.normalize();
+    
+    right.crossVectors(forward, new THREE.Vector3(0, 1, 0));
+    right.normalize();
+    
+    // Calculate movement input
+    let moveX = 0, moveZ = 0;
+    if (this.input.forward) moveZ -= 1;
+    if (this.input.backward) moveZ += 1;
+    if (this.input.left) moveX -= 1;
+    if (this.input.right) moveX += 1;
+    
+    // Normalize diagonal movement
+    if (moveX !== 0 && moveZ !== 0) {
+      const len = Math.sqrt(moveX * moveX + moveZ * moveZ);
+      moveX /= len;
+      moveZ /= len;
+    }
+    
+    // Accelerate toward a blocks-per-second target velocity. This is frame-rate independent.
+    const moveVec = new THREE.Vector3();
+    moveVec.addScaledVector(forward, moveZ);
+    moveVec.addScaledVector(right, moveX);
+    moveVec.multiplyScalar(speed);
+    const responsiveness = this.state.isGrounded ? 20 : 5;
+    const blend = 1 - Math.exp(-responsiveness * deltaTime);
+    this.state.velocity.x += (moveVec.x - this.state.velocity.x) * blend;
+    this.state.velocity.z += (moveVec.z - this.state.velocity.z) * blend;
+    
+    // Jump
+    if (this.input.jump && this.state.isGrounded) {
+      this.state.velocity.y = JUMP_VELOCITY;
+      this.state.isGrounded = false;
+    }
+    
+    // Gravity and terminal velocity, in blocks per second.
+    this.state.velocity.y = Math.max(TERMINAL_VELOCITY, this.state.velocity.y - GRAVITY * deltaTime);
+    
+    // Update position
+    this.state.position.x += this.state.velocity.x * deltaTime;
+    this.state.position.y += this.state.velocity.y * deltaTime;
+    this.state.position.z += this.state.velocity.z * deltaTime;
+    
+    // Collision detection (simple AABB)
+    this.resolveCollisions();
+  }
+  
+  /** Update movement for creative/spectator mode */
+  private updateCreativeMovement(deltaTime: number): void {
+    const speed = this.state.isFlying ? this.state.flySpeed : this.getCurrentSpeed();
+    const forward = new THREE.Vector3();
+    const right = new THREE.Vector3();
+    const up = new THREE.Vector3(0, 1, 0);
+    
+    this.camera.getWorldDirection(forward);
+    forward.y = 0;
+    forward.normalize();
+    
+    right.crossVectors(forward, up);
+    right.normalize();
+    
+    let moveX = 0, moveY = 0, moveZ = 0;
+    if (this.input.forward) moveZ -= 1;
+    if (this.input.backward) moveZ += 1;
+    if (this.input.left) moveX -= 1;
+    if (this.input.right) moveX += 1;
+    if (this.input.jump) moveY += 1;
+    if (this.input.sneak) moveY -= 1;
+    
+    if (moveX !== 0 || moveZ !== 0) {
+      const len = Math.sqrt(moveX * moveX + moveZ * moveZ);
+      moveX /= len;
+      moveZ /= len;
+    }
+    
+    const moveVec = new THREE.Vector3();
+    moveVec.addScaledVector(forward, moveZ);
+    moveVec.addScaledVector(right, moveX);
+    moveVec.addScaledVector(up, moveY);
+    moveVec.multiplyScalar(speed);
+    
+    if (this.state.isFlying) {
+      // No gravity, direct velocity
+      this.state.velocity.x = moveVec.x;
+      this.state.velocity.y = moveVec.y;
+      this.state.velocity.z = moveVec.z;
+    } else {
+      this.state.velocity.x = moveVec.x;
+      this.state.velocity.z = moveVec.z;
+      if (moveY !== 0) this.state.velocity.y = moveVec.y;
+    }
+    
+    // Apply drag when not flying
+    if (!this.state.isFlying) {
+      this.state.velocity.x *= DRAG_GROUND;
+      this.state.velocity.z *= DRAG_GROUND;
+    }
+    
+    this.state.position.x += this.state.velocity.x * deltaTime;
+    this.state.position.y += this.state.velocity.y * deltaTime;
+    this.state.position.z += this.state.velocity.z * deltaTime;
+    
+    if (!this.state.isFlying) {
+      this.resolveCollisions();
+    }
+  }
+  
+  /** Get current movement speed */
+  private getCurrentSpeed(): number {
+    if (this.state.isSprinting) return SPRINT_SPEED;
+    if (this.state.isSneaking) return SNEAK_SPEED;
+    return WALK_SPEED;
+  }
+  
+  /** Simple AABB collision resolution */
+  private resolveCollisions(): void {
+    const radius = 0.3;
+    const height = 1.8;
+    const feetY = this.state.position.y;
+    const headY = this.state.position.y + height;
+    
+    const minX = Math.floor(this.state.position.x - radius);
+    const maxX = Math.floor(this.state.position.x + radius);
+    const minY = Math.floor(feetY);
+    const maxY = Math.floor(headY);
+    const minZ = Math.floor(this.state.position.z - radius);
+    const maxZ = Math.floor(this.state.position.z + radius);
+    
+    this.state.isGrounded = false;
+    
+    // Y-axis collision (ground/ceiling)
+    if (this.state.velocity.y < 0) {
+      // Check ground - check one block below feet
+      const groundY = Math.floor(feetY - 0.01); // Slight epsilon to handle exact block boundaries
+      for (let x = minX; x <= maxX; x++) {
+        for (let z = minZ; z <= maxZ; z++) {
+          const block = this.world.getBlock(x, groundY, z);
+          if (block !== BlockType.AIR && isSolidBlock(block)) {
+            this.state.position.y = groundY + 1;
+            this.state.velocity.y = 0;
+            this.state.isGrounded = true;
+          }
+        }
+      }
+    } else if (this.state.velocity.y > 0) {
+      // Check ceiling
+      const ceilingY = Math.floor(headY) + 1;
+      for (let x = minX; x <= maxX; x++) {
+        for (let z = minZ; z <= maxZ; z++) {
+          const block = this.world.getBlock(x, maxY, z);
+          if (block !== BlockType.AIR && isSolidBlock(block) && this.state.position.y + height > maxY) {
+            this.state.position.y = maxY - height;
+            this.state.velocity.y = 0;
+            return;
+          }
+        }
+      }
+    }
+    
+    // X-axis collision
+    if (this.state.velocity.x > 0) {
+      for (let y = minY; y <= maxY; y++) {
+        for (let z = minZ; z <= maxZ; z++) {
+          const block = this.world.getBlock(maxX, y, z);
+          if (block !== BlockType.AIR && isSolidBlock(block) && this.state.position.x + radius > maxX) {
+            this.state.position.x = maxX - radius;
+            this.state.velocity.x = 0;
+          }
+        }
+      }
+    } else if (this.state.velocity.x < 0) {
+      for (let y = minY; y <= maxY; y++) {
+        for (let z = minZ; z <= maxZ; z++) {
+          const block = this.world.getBlock(minX, y, z);
+          if (block !== BlockType.AIR && isSolidBlock(block)) {
+            this.state.position.x = minX + 1 + radius;
+            this.state.velocity.x = 0;
+          }
+        }
+      }
+    }
+    
+    // Z-axis collision
+    if (this.state.velocity.z > 0) {
+      for (let y = minY; y <= maxY; y++) {
+        for (let x = minX; x <= maxX; x++) {
+          const block = this.world.getBlock(x, y, maxZ);
+          if (block !== BlockType.AIR && isSolidBlock(block) && this.state.position.z + radius > maxZ) {
+            this.state.position.z = maxZ - radius;
+            this.state.velocity.z = 0;
+          }
+        }
+      }
+    } else if (this.state.velocity.z < 0) {
+      for (let y = minY; y <= maxY; y++) {
+        for (let x = minX; x <= maxX; x++) {
+          const block = this.world.getBlock(x, y, minZ);
+          if (block !== BlockType.AIR && isSolidBlock(block)) {
+            this.state.position.z = minZ + 1 + radius;
+            this.state.velocity.z = 0;
+          }
+        }
+      }
+    }
+  }
+  
+  /** Update camera position with bobbing */
+  private updateCameraPosition(deltaTime: number): void {
+    const bobOffset = this.calculateBobbing(deltaTime);
+    
+    this.camera.position.set(
+      this.state.position.x,
+      this.state.position.y + this.cameraHeight + bobOffset.y,
+      this.state.position.z
+    );
+  }
+  
+  /** Calculate view bobbing */
+  private calculateBobbing(deltaTime: number): { x: number; y: number } {
+    const speed = Math.sqrt(this.state.velocity.x ** 2 + this.state.velocity.z ** 2);
+    const isMoving = speed > 0.01 && this.state.isGrounded;
+    
+    if (isMoving) {
+      this.bobTimer += deltaTime * (this.state.isSprinting ? 15 : 10);
+    } else {
+      this.bobTimer = 0;
+    }
+    
+    this.prevBobAmount = this.bobAmount;
+    this.bobAmount = isMoving ? Math.sin(this.bobTimer) * 0.1 * (this.state.isSprinting ? 1.5 : 1) : 0;
+    
+    return { x: 0, y: this.bobAmount };
+  }
+  
+  /** Update bobbing animation */
+  private updateBobbing(deltaTime: number): void {
+    // Handled in calculateBobbing
+  }
+  
+  /** Handle block breaking and placing */
+  private handleInteraction(): void {
+    const reach = this.state.gamemode === GameMode.CREATIVE ? this.creativeReach : this.reachDistance;
+    const origin = new THREE.Vector3(
+      this.state.position.x,
+      this.state.position.y + this.cameraHeight,
+      this.state.position.z
+    );
+    const direction = new THREE.Vector3();
+    this.camera.getWorldDirection(direction);
+    
+    // Raycast
+    const hit = this.world.raycast(origin, direction, reach);
+    
+    if (hit) {
+      // Show highlight
+      // this.renderer.showHighlight({ x: hit.x, y: hit.y, z: hit.z }, hit.face);
+      
+      // Break block
+      if (this.input.leftClick) {
+        this.handleBlockBreak(hit.x, hit.y, hit.z);
+      } else {
+        this.breakingBlock = null;
+        this.breakProgress = 0;
+      }
+      
+      // Place block or interact with block entity
+      if (this.input.rightClick) {
+        // Check if the block being looked at is a block entity (chest, furnace, crafting table)
+        const hitBlock = this.world.getBlock(hit.x, hit.y, hit.z);
+        const isBlockEntity = hitBlock === BlockType.CHEST || 
+                              hitBlock === BlockType.FURNACE || 
+                              hitBlock === BlockType.CRAFTING_TABLE;
+        
+        if (isBlockEntity) {
+          // Call interact callback for block entity
+          this.onBlockInteract?.(hit.x, hit.y, hit.z, hitBlock);
+        } else {
+          // Place block
+          const placePos = this.world.getPlacePosition(origin, direction, reach);
+          if (placePos) {
+            this.handleBlockPlace(placePos.x, placePos.y, placePos.z);
+          }
+        }
+        this.input.rightClick = false; // Consume click
+      }
+    } else {
+      // this.renderer.hideHighlight();
+      this.breakingBlock = null;
+      this.breakProgress = 0;
+    }
+    
+    // Middle click - pick block
+    if (this.input.middleClick && hit) {
+      this.pickBlock(hit.x, hit.y, hit.z);
+      this.input.middleClick = false;
+    }
+  }
+  
+  /** Handle block breaking */
+  private handleBlockBreak(x: number, y: number, z: number): void {
+    const block = this.world.getBlock(x, y, z);
+    if (block === BlockType.AIR) return;
+    
+    const def = getBlockDefinition(block);
+    if (!def || def.hardness < 0) return; // Unbreakable
+    
+    // Check if same block as last tick
+    if (this.breakingBlock && 
+        this.breakingBlock.x === x && 
+        this.breakingBlock.y === y && 
+        this.breakingBlock.z === z) {
+      // Continue breaking
+      const now = Date.now();
+      const deltaTime = (now - this.lastBreakTime) / 1000;
+      this.lastBreakTime = now;
+      
+      // Calculate break speed
+      const tool = this.getSelectedItem();
+      let speed = this.calculateBreakSpeed(block, tool);
+      
+      // Underwater/slow breaking modifiers would go here
+      
+      this.breakProgress += speed * deltaTime;
+      
+      if (this.breakProgress >= 1) {
+        // Block broken
+        const drops = this.world.breakBlock(x, y, z, tool?.type as any, 0);
+        this.onBlockBreak?.(x, y, z, drops);
+        
+        // Add drops to inventory
+        for (const drop of drops) {
+          this.addToInventory(drop);
+        }
+        
+        this.breakingBlock = null;
+        this.breakProgress = 0;
+      }
+    } else {
+      // Start breaking new block
+      this.breakingBlock = { x, y, z };
+      this.breakProgress = 0;
+      this.lastBreakTime = Date.now();
+    }
+  }
+  
+  /** Calculate block break speed */
+  private calculateBreakSpeed(block: BlockType, tool: ItemStack | null): number {
+    const def = getBlockDefinition(block);
+    if (!def) return 0;
+    
+    const hardness = def.hardness;
+    if (hardness === 0) return 100; // Instant
+    
+    let speed = 1 / hardness;
+    
+    if (tool) {
+      const toolId = Number(tool.type);
+      const isTool = toolId >= ItemType.WOODEN_PICKAXE && toolId <= ItemType.TRIDENT;
+      if (isTool && def.toolType) {
+        speed *= 4; // Correct tool category bonus
+      }
+    } else if (def.toolType) {
+      // Wrong tool or no tool
+      speed /= 5;
+    }
+    
+    return speed; // Progress per second (hardness is expressed in seconds).
+  }
+  
+  /** Handle block placing */
+  private handleBlockPlace(x: number, y: number, z: number): void {
+    const item = this.getSelectedItem();
+    if (!item) return;
+    
+    // Check if placeable block
+    const def = getBlockDefinition(item.type as BlockType);
+    if (!def || !def.solid) return;
+    
+    // Check if space is empty
+    const current = this.world.getBlock(x, y, z);
+    if (current !== BlockType.AIR && isSolidBlock(current)) return;
+    
+    // Don't place inside player
+    const playerFeet = { x: Math.floor(this.state.position.x), y: Math.floor(this.state.position.y), z: Math.floor(this.state.position.z) };
+    const playerHead = { x: Math.floor(this.state.position.x), y: Math.floor(this.state.position.y + this.cameraHeight), z: Math.floor(this.state.position.z) };
+    if ((x === playerFeet.x && y === playerFeet.y && z === playerFeet.z) ||
+        (x === playerHead.x && y === playerHead.y && z === playerHead.z)) {
+      return;
+    }
+    
+    // Place block, then consume the item only when placement actually succeeded.
+    if (!this.world.setBlock(x, y, z, item.type as BlockType)) return;
+    if (this.state.gamemode !== GameMode.CREATIVE) {
+      item.count--;
+      if (item.count <= 0) {
+        this.state.inventory.slots[this.state.selectedSlot] = null;
+      }
+    }
+    this.onBlockPlace?.(x, y, z, item.type as BlockType);
+    this.onInventoryChange?.();
+  }
+  
+  /** Pick block (middle click) */
+  private pickBlock(x: number, y: number, z: number): void {
+    const block = this.world.getBlock(x, y, z);
+    if (block === BlockType.AIR) return;
+    
+    // Find in inventory or add to selected slot
+    const itemType = block;
+    let found = false;
+    
+    for (let i = 0; i < 9; i++) {
+      const slot = this.state.inventory.slots[i];
+      if (slot && slot.type === itemType) {
+        this.selectSlot(i);
+        found = true;
+        break;
+      }
+    }
+    
+    if (!found) {
+      this.state.inventory.slots[this.state.selectedSlot] = { type: itemType, count: 64 };
+      this.onInventoryChange?.();
+    }
+  }
+  
+  /** Add item to inventory */
+  addToInventory(item: ItemStack): boolean {
+    // Try to stack
+    for (let i = 0; i < this.state.inventory.size; i++) {
+      const slot = this.state.inventory.slots[i];
+      if (slot && slot.type === item.type && slot.count < 64) {
+        const space = 64 - slot.count;
+        const add = Math.min(space, item.count);
+        slot.count += add;
+        item.count -= add;
+        if (item.count === 0) {
+          this.onInventoryChange?.();
+          return true;
+        }
+      }
+    }
+    
+    // Find empty slot
+    for (let i = 0; i < this.state.inventory.size; i++) {
+      if (!this.state.inventory.slots[i]) {
+        this.state.inventory.slots[i] = { ...item };
+        this.onInventoryChange?.();
+        return true;
+      }
+    }
+    
+    return false; // Inventory full
+  }
+  
+  /** Damage player */
+  damage(amount: number, source?: string): void {
+    if (this.state.gamemode === GameMode.CREATIVE || this.state.gamemode === GameMode.SPECTATOR) return;
+    
+    this.state.health = Math.max(0, this.state.health - amount);
+    this.onHealthChange?.(this.state.health);
+    
+    if (this.state.health <= 0) {
+      this.die();
+    }
+  }
+  
+  /** Heal player */
+  heal(amount: number): void {
+    this.state.health = Math.min(this.state.maxHealth, this.state.health + amount);
+    this.onHealthChange?.(this.state.health);
+  }
+  
+  /** Feed player */
+  feed(food: number, saturation: number): void {
+    this.state.hunger = Math.min(this.state.maxHunger, this.state.hunger + food);
+    this.state.saturation = Math.min(this.state.hunger, this.state.saturation + saturation);
+    this.onHungerChange?.(this.state.hunger);
+  }
+  
+  /** Add experience */
+  addExperience(amount: number): void {
+    this.state.experience += amount;
+    // Level up logic would go here
+    this.onExperienceChange?.(this.state.experience, this.state.level);
+  }
+  
+  /** Handle death */
+  private die(): void {
+    // Drop inventory, respawn, etc.
+    console.log('Player died!');
+    this.state.health = this.state.maxHealth;
+    this.state.hunger = this.state.maxHunger;
+    this.state.position = { x: 0, y: 80, z: 0 };
+    this.state.velocity = { x: 0, y: 0, z: 0 };
+    this.onHealthChange?.(this.state.health);
+    this.onHungerChange?.(this.state.hunger);
+  }
+  
+  /** Get player state */
+  getState(): PlayerState {
+    return { ...this.state };
+  }
+  
+  /** Get camera */
+  getCamera(): THREE.Camera {
+    return this.camera;
+  }
+  
+  /** Set callback for block break */
+  setOnBlockBreak(callback: (x: number, y: number, z: number, drops: ItemStack[]) => void): void {
+    this.onBlockBreak = callback;
+  }
+  
+  /** Set callback for block place */
+  setOnBlockPlace(callback: (x: number, y: number, z: number, type: BlockType) => void): void {
+    this.onBlockPlace = callback;
+  }
+  
+  /** Set callback for block interact (right-click) */
+  setOnBlockInteract(callback: (x: number, y: number, z: number, type: BlockType) => void): void {
+    this.onBlockInteract = callback;
+  }
+  
+  /** Set callback for inventory change */
+  setOnInventoryChange(callback: () => void): void {
+    this.onInventoryChange = callback;
+  }
+  
+  /** Set callback for health change */
+  setOnHealthChange(callback: (health: number) => void): void {
+    this.onHealthChange = callback;
+  }
+  
+  /** Set callback for hunger change */
+  setOnHungerChange(callback: (hunger: number) => void): void {
+    this.onHungerChange = callback;
+  }
+  
+  /** Set callback for experience change */
+  setOnExperienceChange(callback: (exp: number, level: number) => void): void {
+    this.onExperienceChange = callback;
+  }
+  
+  /** Set game mode */
+  setGameMode(mode: GameMode): void {
+    this.state.gamemode = mode;
+    if (mode === GameMode.CREATIVE || mode === GameMode.SPECTATOR) {
+      this.state.isFlying = true;
+      this.state.health = this.state.maxHealth;
+      this.state.hunger = this.state.maxHunger;
+    }
+  }
+
+  /** Set player position */
+  setPosition(position: { x: number; y: number; z: number }): void {
+    this.state.position = { ...position };
+    this.state.velocity = { x: 0, y: 0, z: 0 };
+    this.camera.position.set(position.x, position.y + this.cameraHeight, position.z);
+  }
+  
+  /** Dispose */
+  dispose(): void {
+    document.removeEventListener('mousemove', this.onMouseMove.bind(this));
+    document.removeEventListener('keydown', this.onKeyDown.bind(this));
+    document.removeEventListener('keyup', this.onKeyUp.bind(this));
+    document.removeEventListener('mousedown', this.onMouseDown.bind(this));
+    document.removeEventListener('mouseup', this.onMouseUp.bind(this));
+    document.removeEventListener('wheel', this.onWheel.bind(this));
+  }
+}

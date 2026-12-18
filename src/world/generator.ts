@@ -209,7 +209,7 @@ export const BIOMES: Map<BiomeType, BiomeData> = new Map([
     heightVariation: 8,
     topBlock: BlockType.GRASS,
     fillerBlock: BlockType.DIRT,
-    treeFrequency: 0.001,
+    treeFrequency: 0.004,
     flowerFrequency: 0.02,
   }],
   [BiomeType.FOREST, {
@@ -221,7 +221,7 @@ export const BIOMES: Map<BiomeType, BiomeData> = new Map([
     heightVariation: 12,
     topBlock: BlockType.GRASS,
     fillerBlock: BlockType.DIRT,
-    treeFrequency: 0.01,
+    treeFrequency: 0.05,
     flowerFrequency: 0.01,
   }],
   [BiomeType.TAIGA, {
@@ -233,7 +233,7 @@ export const BIOMES: Map<BiomeType, BiomeData> = new Map([
     heightVariation: 15,
     topBlock: BlockType.GRASS,
     fillerBlock: BlockType.DIRT,
-    treeFrequency: 0.02,
+    treeFrequency: 0.05,
     flowerFrequency: 0.005,
   }],
   [BiomeType.SWAMP, {
@@ -245,7 +245,7 @@ export const BIOMES: Map<BiomeType, BiomeData> = new Map([
     heightVariation: 4,
     topBlock: BlockType.GRASS,
     fillerBlock: BlockType.DIRT,
-    treeFrequency: 0.005,
+    treeFrequency: 0.02,
     flowerFrequency: 0.001,
   }],
   [BiomeType.DESERT, {
@@ -269,7 +269,7 @@ export const BIOMES: Map<BiomeType, BiomeData> = new Map([
     heightVariation: 20,
     topBlock: BlockType.GRASS,
     fillerBlock: BlockType.DIRT,
-    treeFrequency: 0.003,
+    treeFrequency: 0.006,
     flowerFrequency: 0.005,
   }],
   [BiomeType.JUNGLE, {
@@ -281,7 +281,7 @@ export const BIOMES: Map<BiomeType, BiomeData> = new Map([
     heightVariation: 25,
     topBlock: BlockType.GRASS,
     fillerBlock: BlockType.DIRT,
-    treeFrequency: 0.03,
+    treeFrequency: 0.09,
     flowerFrequency: 0.02,
   }],
   [BiomeType.BADLANDS, {
@@ -305,7 +305,7 @@ export const BIOMES: Map<BiomeType, BiomeData> = new Map([
     heightVariation: 50,
     topBlock: BlockType.GRASS,
     fillerBlock: BlockType.STONE,
-    treeFrequency: 0.002,
+    treeFrequency: 0.006,
     flowerFrequency: 0,
   }],
   [BiomeType.OCEAN, {
@@ -327,9 +327,9 @@ export const BIOMES: Map<BiomeType, BiomeData> = new Map([
     humidity: 0.5,
     baseHeight: 64,
     heightVariation: 8,
-    topBlock: BlockType.DIRT, // Would be SNOW_BLOCK
+    topBlock: BlockType.GRASS, // Snow layer is cosmetic polish; keep a real grass surface.
     fillerBlock: BlockType.DIRT,
-    treeFrequency: 0.001,
+    treeFrequency: 0.006,
     flowerFrequency: 0,
   }],
   [BiomeType.SNOWY_TAIGA, {
@@ -339,9 +339,9 @@ export const BIOMES: Map<BiomeType, BiomeData> = new Map([
     humidity: 0.6,
     baseHeight: 70,
     heightVariation: 15,
-    topBlock: BlockType.DIRT, // Would be SNOW_BLOCK
+    topBlock: BlockType.GRASS, // Snow layer is cosmetic polish; keep a real grass surface.
     fillerBlock: BlockType.DIRT,
-    treeFrequency: 0.02,
+    treeFrequency: 0.05,
     flowerFrequency: 0,
   }],
   [BiomeType.MUSHROOM_FIELDS, {
@@ -691,6 +691,17 @@ export class WorldGenerator {
     }
   }
   
+  /** Deterministic uniform [0,1) roll for one world column. */
+  private columnRoll(wx: number, wz: number, salt: number): number {
+    let h = (this.seed ^ salt) >>> 0;
+    h = Math.imul(h ^ (wx | 0), 0x27d4eb2d) >>> 0;
+    h = Math.imul(h ^ (wz | 0), 0x165667b1) >>> 0;
+    h ^= h >>> 15;
+    h = Math.imul(h, 0x85ebca6b) >>> 0;
+    h ^= h >>> 13;
+    return (h >>> 0) / 0x100000000;
+  }
+
   /** Generate structures (trees, etc.) */
   private generateStructures(chunk: Chunk): void {
     const worldX = chunk.position.x * CHUNK_SIZE;
@@ -705,13 +716,12 @@ export class WorldGenerator {
         const biomeData = BIOMES.get(biome)!;
         const blockBelow = chunk.getBlock(x, height, z);
         
-        // Trees
+        // Trees. A hashed per-column roll is required here: simplex noise almost
+        // never exceeds 0.99, so the old `noise > 1 - frequency` test grew no trees.
         if (blockBelow === biomeData.topBlock && biomeData.treeFrequency > 0) {
           const wx = worldX + x;
           const wz = worldZ + z;
-          const treeRand = this.treeNoise.noise2D(wx * 0.5, wz * 0.5);
-          
-          if (treeRand > 1 - biomeData.treeFrequency) {
+          if (this.columnRoll(wx, wz, 0x7e55) < biomeData.treeFrequency) {
             this.generateTree(chunk, x, height + 1, z, biomeData);
           }
         }
@@ -779,27 +789,68 @@ export class WorldGenerator {
       return chunk;
     };
 
-    // Find a suitable spawn near 0,0
-    for (let radius = 0; radius < 100; radius++) {
+    // Count logs once per candidate chunk so spawn always starts near wood.
+    const woodCounts = new Map<string, number>();
+    const woodInChunk = (chunk: Chunk): number => {
+      const key = chunkKey(chunk.position);
+      let count = woodCounts.get(key);
+      if (count === undefined) {
+        count = 0;
+        for (const section of chunk.sections) {
+          if (!section) continue;
+          for (const block of section.blocks) {
+            if (block === BlockType.WOOD_LOG) count++;
+          }
+        }
+        woodCounts.set(key, count);
+      }
+      return count;
+    };
+
+    const isWaterBiome = (biome: BiomeType): boolean =>
+      biome === BiomeType.OCEAN || biome === BiomeType.DEEP_OCEAN || biome === BiomeType.RIVER;
+
+    // Find dry, open, above-sea-level ground near 0,0, preferring chunks with trees.
+    let fallback: Vec3 | null = null;
+    for (let radius = 0; radius < 64; radius++) {
       for (let x = -radius; x <= radius; x++) {
         for (let z = -radius; z <= radius; z++) {
           if (Math.abs(x) !== radius && Math.abs(z) !== radius) continue;
-          
-          const chunkPos = worldToChunkPos(x, z);
-          const chunk = chunkFor(chunkPos);
+          if (isWaterBiome(this.getBiome(x, z))) continue; // cheap rejection before generating
+
+          const chunk = chunkFor(worldToChunkPos(x, z));
           const local = worldToLocal(x, 0, z);
           const height = chunk.getHeight(local.x, local.z);
-          
-          if (height > 60 && height < 100) {
-            const block = chunk.getBlock(local.x, height + 1, local.z);
-            if (block === BlockType.AIR) {
-              return { x: x + 0.5, y: height + 1, z: z + 0.5 };
+          if (height <= 63 || height > 110) continue;
+
+          const ground = chunk.getBlock(local.x, height, local.z);
+          if (ground === BlockType.AIR || ground === BlockType.WATER ||
+              ground === BlockType.LEAVES || ground === BlockType.WOOD_LOG) continue;
+          if (chunk.getBlock(local.x, height + 1, local.z) !== BlockType.AIR) continue;
+          if (chunk.getBlock(local.x, height + 2, local.z) !== BlockType.AIR) continue;
+          // The player is 0.6 blocks wide: a single empty column can still spawn
+          // inside a neighbouring trunk or canopy and trigger collision ejection.
+          if (local.x < 1 || local.x >= CHUNK_SIZE - 1 || local.z < 1 || local.z >= CHUNK_SIZE - 1) continue;
+          let bodyClear = true;
+          for (let dx = -1; dx <= 1 && bodyClear; dx++) {
+            for (let dz = -1; dz <= 1 && bodyClear; dz++) {
+              for (let dy = 1; dy <= 2; dy++) {
+                if (chunk.getBlock(local.x + dx, height + dy, local.z + dz) !== BlockType.AIR) {
+                  bodyClear = false;
+                  break;
+                }
+              }
             }
           }
+          if (!bodyClear) continue;
+
+          const position = { x: x + 0.5, y: height + 1, z: z + 0.5 };
+          if (woodInChunk(chunk) >= 4) return position;
+          if (!fallback) fallback = position;
         }
       }
     }
-    return { x: 0.5, y: 80, z: 0.5 };
+    return fallback ?? { x: 0.5, y: 80, z: 0.5 };
   }
 }
 

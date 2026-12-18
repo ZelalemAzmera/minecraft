@@ -1290,7 +1290,9 @@ export function canHarvestBlock(type: BlockType, toolType?: string, toolLevel: n
   if (!def) return false;
   if (def.hardness < 0) return false; // unbreakable
   if (!def.toolType) return true; // no tool required
-  if (!toolType) return (def.toolLevel ?? 0) === 0; // only harvestable by hand if level 0
+  const requiredLevel = def.toolLevel ?? 0;
+  // Tier-zero blocks drop with any tool (or by hand); higher tiers require a match.
+  if (requiredLevel === 0) return true;
   if (toolType !== def.toolType) return false;
-  return toolLevel >= (def.toolLevel ?? 0);
+  return toolLevel >= requiredLevel;
 }

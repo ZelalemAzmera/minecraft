@@ -401,8 +401,8 @@ export class PlayerController {
     
     // Calculate movement input
     let moveX = 0, moveZ = 0;
-    if (this.input.forward) moveZ -= 1;
-    if (this.input.backward) moveZ += 1;
+    if (this.input.forward) moveZ += 1;
+    if (this.input.backward) moveZ -= 1;
     if (this.input.left) moveX -= 1;
     if (this.input.right) moveX += 1;
     
@@ -441,10 +441,11 @@ export class PlayerController {
     const steps = Math.max(1, Math.ceil(maxMovement / 0.25));
     const stepTime = deltaTime / steps;
     for (let i = 0; i < steps; i++) {
+      const previousPosition = { ...this.state.position };
       this.state.position.x += this.state.velocity.x * stepTime;
       this.state.position.y += this.state.velocity.y * stepTime;
       this.state.position.z += this.state.velocity.z * stepTime;
-      this.resolveCollisions();
+      this.resolveCollisions(previousPosition);
     }
   }
   
@@ -463,8 +464,8 @@ export class PlayerController {
     right.normalize();
     
     let moveX = 0, moveY = 0, moveZ = 0;
-    if (this.input.forward) moveZ -= 1;
-    if (this.input.backward) moveZ += 1;
+    if (this.input.forward) moveZ += 1;
+    if (this.input.backward) moveZ -= 1;
     if (this.input.left) moveX -= 1;
     if (this.input.right) moveX += 1;
     if (this.input.jump) moveY += 1;
@@ -499,12 +500,13 @@ export class PlayerController {
       this.state.velocity.z *= DRAG_GROUND;
     }
     
+    const previousPosition = { ...this.state.position };
     this.state.position.x += this.state.velocity.x * deltaTime;
     this.state.position.y += this.state.velocity.y * deltaTime;
     this.state.position.z += this.state.velocity.z * deltaTime;
     
     if (!this.state.isFlying) {
-      this.resolveCollisions();
+      this.resolveCollisions(previousPosition);
     }
   }
   
@@ -516,7 +518,7 @@ export class PlayerController {
   }
   
   /** Simple AABB collision resolution */
-  private resolveCollisions(): void {
+  private resolveCollisions(previousPosition: Vec3): void {
     const radius = 0.3;
     const height = 1.8;
     const feetY = this.state.position.y;
@@ -560,22 +562,29 @@ export class PlayerController {
       }
     }
     
+    // Y resolution above may have moved the feet out of the floor. Recompute the
+    // horizontal body range, otherwise the supporting ground blocks lateral motion.
+    const horizontalMinY = Math.floor(this.state.position.y + 1e-6);
+    const horizontalMaxY = Math.floor(this.state.position.y + height - 1e-6);
+
     // X-axis collision
     if (this.state.velocity.x > 0) {
-      for (let y = minY; y <= maxY; y++) {
+      for (let y = horizontalMinY; y <= horizontalMaxY; y++) {
         for (let z = minZ; z <= maxZ; z++) {
           const block = this.world.getBlock(maxX, y, z);
-          if (block !== BlockType.AIR && isSolidBlock(block) && this.state.position.x + radius > maxX) {
+          if (block !== BlockType.AIR && isSolidBlock(block) &&
+              previousPosition.x + radius <= maxX + 1e-6 && this.state.position.x + radius > maxX) {
             this.state.position.x = maxX - radius;
             this.state.velocity.x = 0;
           }
         }
       }
     } else if (this.state.velocity.x < 0) {
-      for (let y = minY; y <= maxY; y++) {
+      for (let y = horizontalMinY; y <= horizontalMaxY; y++) {
         for (let z = minZ; z <= maxZ; z++) {
           const block = this.world.getBlock(minX, y, z);
-          if (block !== BlockType.AIR && isSolidBlock(block)) {
+          if (block !== BlockType.AIR && isSolidBlock(block) &&
+              previousPosition.x - radius >= minX + 1 - 1e-6 && this.state.position.x - radius < minX + 1) {
             this.state.position.x = minX + 1 + radius;
             this.state.velocity.x = 0;
           }
@@ -583,22 +592,28 @@ export class PlayerController {
       }
     }
     
+    // X resolution can also change which columns the body actually overlaps.
+    const zMinX = Math.floor(this.state.position.x - radius + 1e-6);
+    const zMaxX = Math.floor(this.state.position.x + radius - 1e-6);
+
     // Z-axis collision
     if (this.state.velocity.z > 0) {
-      for (let y = minY; y <= maxY; y++) {
-        for (let x = minX; x <= maxX; x++) {
+      for (let y = horizontalMinY; y <= horizontalMaxY; y++) {
+        for (let x = zMinX; x <= zMaxX; x++) {
           const block = this.world.getBlock(x, y, maxZ);
-          if (block !== BlockType.AIR && isSolidBlock(block) && this.state.position.z + radius > maxZ) {
+          if (block !== BlockType.AIR && isSolidBlock(block) &&
+              previousPosition.z + radius <= maxZ + 1e-6 && this.state.position.z + radius > maxZ) {
             this.state.position.z = maxZ - radius;
             this.state.velocity.z = 0;
           }
         }
       }
     } else if (this.state.velocity.z < 0) {
-      for (let y = minY; y <= maxY; y++) {
-        for (let x = minX; x <= maxX; x++) {
+      for (let y = horizontalMinY; y <= horizontalMaxY; y++) {
+        for (let x = zMinX; x <= zMaxX; x++) {
           const block = this.world.getBlock(x, y, minZ);
-          if (block !== BlockType.AIR && isSolidBlock(block)) {
+          if (block !== BlockType.AIR && isSolidBlock(block) &&
+              previousPosition.z - radius >= minZ + 1 - 1e-6 && this.state.position.z - radius < minZ + 1) {
             this.state.position.z = minZ + 1 + radius;
             this.state.velocity.z = 0;
           }

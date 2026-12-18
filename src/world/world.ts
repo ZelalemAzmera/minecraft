@@ -1,7 +1,7 @@
 import { BlockType, CHUNK_SIZE, CHUNK_HEIGHT, ChunkPos, Vec3, BiomeType, World, BlockEntity, Entity, EntityType, ItemStack } from '../types';
 import { Chunk, ChunkSection, chunkKey, worldToChunkPos, worldToLocal, getNonEmptySections, NEIGHBOR_OFFSETS } from './chunk';
 import { WorldGenerator } from './generator';
-import { isSolidBlock, isTransparentBlock, getBlockHardness, getBlockLuminosity, getBlockDefinition } from './blocks';
+import { isSolidBlock, isTransparentBlock, getBlockHardness, getBlockLuminosity, getBlockDefinition, canHarvestBlock } from './blocks';
 
 /** Chunk load priority */
 export enum ChunkPriority {
@@ -401,11 +401,8 @@ export class WorldManager implements World {
     const def = getBlockDefinition(block);
     if (!def) return [];
     
-    // Check if can harvest
-    const requiredLevel = def.toolLevel ?? 0;
-    const canHarvest = def.toolType
-      ? (toolType ? toolType === def.toolType && toolLevel >= requiredLevel : requiredLevel === 0)
-      : true;
+    if (def.hardness < 0) return [];
+    const canHarvest = canHarvestBlock(block, toolType, toolLevel);
     
     const drops: ItemStack[] = [];
     

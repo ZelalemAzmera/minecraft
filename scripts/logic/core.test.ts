@@ -28,6 +28,60 @@ test('seeded generation is deterministic', () => {
   }
 });
 
+test('trees actually generate with the survival seed', () => {
+  const generator = new WorldGenerator(4459656);
+  let logs = 0;
+  for (let cx = -2; cx <= 2; cx++) {
+    for (let cz = -2; cz <= 2; cz++) {
+      const chunk = generator.generateChunk({ x: cx, z: cz });
+      for (const section of chunk.sections) {
+        if (!section) continue;
+        for (const block of section.blocks) if (block === BlockType.WOOD_LOG) logs++;
+      }
+    }
+  }
+  assert.ok(logs > 20, `expected a wooded world, found ${logs} logs in 25 chunks`);
+});
+
+test('spawn is dry open ground near wood for several seeds', () => {
+  for (const seed of [4459656, 7, 11, 123456]) {
+    const generator = new WorldGenerator(seed);
+    const spawn = generator.getSpawnPosition();
+    const chunkPos = { x: Math.floor(spawn.x / 16), z: Math.floor(spawn.z / 16) };
+    const chunk = generator.generateChunk(chunkPos);
+    const local = { x: Math.floor(spawn.x) - chunkPos.x * 16, z: Math.floor(spawn.z) - chunkPos.z * 16 };
+    const groundY = Math.floor(spawn.y) - 1;
+    const ground = chunk.getBlock(local.x, groundY, local.z);
+    assert.notEqual(ground, BlockType.AIR, `seed ${seed}: spawn floats`);
+    assert.notEqual(ground, BlockType.WATER, `seed ${seed}: spawn in water`);
+    assert.notEqual(ground, BlockType.WOOD_LOG, `seed ${seed}: spawn on a trunk`);
+    assert.notEqual(ground, BlockType.LEAVES, `seed ${seed}: spawn in a tree canopy`);
+    assert.equal(chunk.getBlock(local.x, groundY + 1, local.z), BlockType.AIR, `seed ${seed}: feet blocked`);
+    assert.equal(chunk.getBlock(local.x, groundY + 2, local.z), BlockType.AIR, `seed ${seed}: head blocked`);
+    for (let dx = -1; dx <= 1; dx++) {
+      for (let dz = -1; dz <= 1; dz++) {
+        for (let dy = 1; dy <= 2; dy++) {
+          assert.equal(chunk.getBlock(local.x + dx, groundY + dy, local.z + dz), BlockType.AIR,
+            `seed ${seed}: body intersects a neighbouring block at ${dx},${dy},${dz}`);
+        }
+      }
+    }
+    assert.ok(groundY > 62, `seed ${seed}: spawn below sea level (${groundY})`);
+
+    let logs = 0;
+    for (let dx = -1; dx <= 1; dx++) {
+      for (let dz = -1; dz <= 1; dz++) {
+        const near = generator.generateChunk({ x: chunkPos.x + dx, z: chunkPos.z + dz });
+        for (const section of near.sections) {
+          if (!section) continue;
+          for (const block of section.blocks) if (block === BlockType.WOOD_LOG) logs++;
+        }
+      }
+    }
+    assert.ok(logs >= 4, `seed ${seed}: no wood near spawn`);
+  }
+});
+
 test('unloaded block reads are side-effect free', () => {
   const world = new WorldManager({ seed: 7 });
   assert.equal(world.getBlock(10000, 70, -10000), BlockType.AIR);
@@ -41,6 +95,11 @@ test('tool tiers and drops support early progression', () => {
   assert.deepEqual(world.breakBlock(1, 80, 1, 'pickaxe', 1), [{ type: BlockType.COBBLESTONE, count: 1 }]);
   world.setBlock(2, 80, 2, BlockType.DIRT);
   assert.deepEqual(world.breakBlock(2, 80, 2, undefined, 0), [{ type: BlockType.DIRT, count: 1 }]);
+  world.setBlock(4, 80, 4, BlockType.CRAFTING_TABLE);
+  assert.deepEqual(world.breakBlock(4, 80, 4, 'pickaxe', 3), [{ type: BlockType.CRAFTING_TABLE, count: 1 }]);
+  world.setBlock(5, 80, 5, BlockType.BEDROCK);
+  assert.deepEqual(world.breakBlock(5, 80, 5, 'pickaxe', 3), []);
+  assert.equal(world.getBlock(5, 80, 5), BlockType.BEDROCK);
   world.setBlock(3, 80, 3, BlockType.DIAMOND_ORE);
   assert.deepEqual(world.breakBlock(3, 80, 3, 'pickaxe', 2), []);
   world.setBlock(3, 80, 3, BlockType.DIAMOND_ORE);

@@ -112,6 +112,35 @@ async function waitReady() {
   }
   throw new Error('Game did not become ready');
 }
+async function lookBy(dx, dy) {
+  // Camera rotates by movement * 0.002 only while the right button is held.
+  let remainingX = dx, remainingY = dy;
+  for (let i = 0; i < 12 && (Math.abs(remainingX) > 1 || Math.abs(remainingY) > 1); i++) {
+    const stepX = Math.max(-250, Math.min(250, remainingX));
+    const stepY = Math.max(-250, Math.min(250, remainingY));
+    await beginLook();
+    await mouse('mouseMoved', Math.max(1, Math.min(1279, mouseX + stepX)), Math.max(1, Math.min(719, mouseY + stepY)));
+    await endLook();
+    await mouse('mouseMoved', 640, 360);
+    remainingX -= stepX; remainingY -= stepY;
+    await sleep(120);
+  }
+}
+async function lookAt(target) {
+  for (let i = 0; i < 10; i++) {
+    const s = await evaluate(`(() => {
+      const g = game, c = g.camera.position, r = g.player.getState().rotation, t = ${JSON.stringify(target)};
+      const d = {x:t.x-c.x, y:t.y-c.y, z:t.z-c.z};
+      const len = Math.hypot(d.x,d.y,d.z) || 1;
+      return { yaw:r.y, pitch:r.x, desiredYaw:Math.atan2(-d.x/len,-d.z/len), desiredPitch:Math.asin(Math.max(-1,Math.min(1,d.y/len))) };
+    })()`);
+    const dyaw = ((s.desiredYaw - s.yaw + Math.PI * 3) % (Math.PI * 2)) - Math.PI;
+    const dpitch = s.desiredPitch - s.pitch;
+    if (Math.abs(dyaw) < 0.03 && Math.abs(dpitch) < 0.03) return true;
+    await lookBy(-dyaw / 0.002, -dpitch / 0.002);
+  }
+  return false;
+}
 async function avoidPlayerCell(initial) {
   let current = initial;
   for (let i = 0; i < 6 && current.place; i++) {
@@ -153,10 +182,38 @@ try {
   const readyData = await evaluate('({chunks:game.world.getLoadedChunkCount(), stats:game.blockRenderer.stats, position:game.player.getState().position})');
   report.steps.push({ name: 'world-ready', data: { ...readyData, passed: readyData.chunks >= 100 && readyData.stats.triangles > 0 && readyData.stats.drawCalls > readyData.chunks } });
 
+  // Survival starts here: spawn must be dry land with wood in reach.
+  const spawnData = await evaluate(`(() => {
+    const g = game, p = g.player.getState().position;
+    const feet = {x:Math.floor(p.x), y:Math.floor(p.y), z:Math.floor(p.z)};
+    let bodyIntersections = 0;
+    for (let dx=-1; dx<=1; dx++) for (let dz=-1; dz<=1; dz++) for (let dy=0; dy<=1; dy++) {
+      if (g.world.getBlock(feet.x+dx,feet.y+dy,feet.z+dz) !== 0) bodyIntersections++;
+    }
+    let logs = 0, water = 0, nearestLog = null;
+    for (let dx=-24; dx<=24; dx++) for (let dz=-24; dz<=24; dz++) {
+      const chunk = g.world.getChunkAt(feet.x+dx, feet.z+dz);
+      if (!chunk) continue;
+      for (let y=Math.max(1,feet.y-12); y<feet.y+16; y++) {
+        const b = g.world.getBlock(feet.x+dx, y, feet.z+dz);
+        if (b === 6) {
+          logs++;
+          const distance = Math.hypot(dx, y-p.y, dz);
+          if (!nearestLog || distance < nearestLog.distance) nearestLog = {x:feet.x+dx+0.5,y:y+1,z:feet.z+dz+0.5,distance};
+        } else if (b === 9) water++;
+      }
+    }
+    return { position:p, ground:g.world.getBlock(feet.x, feet.y-1, feet.z), atFeet:g.world.getBlock(feet.x,feet.y,feet.z), logs, water, nearestLog, bodyIntersections };
+  })()`);
+  report.steps.push({ name: 'spawn-on-land', data: { ...spawnData, passed: spawnData.ground !== 0 && spawnData.ground !== 9 && spawnData.atFeet === 0 && spawnData.bodyIntersections === 0 && spawnData.logs > 0 } });
+
   await click('left');
   await sleep(500);
   const canvasData = await evaluate('({pointerLock:document.pointerLockElement?.id || null, focused:document.activeElement?.id || null, hintHidden:document.getElementById("play-hint")?.classList.contains("hidden")})');
   report.steps.push({ name: 'canvas-click', data: { ...canvasData, passed: canvasData.focused === 'game-canvas' && canvasData.hintHidden } });
+  if (spawnData.nearestLog) await lookAt(spawnData.nearestLog);
+  await sleep(300);
+  report.screenshots.push(await screenshot('00-spawn'));
 
   // Actual right-drag cycles aim down toward the terrain.
   let aimed = await aim();
@@ -167,23 +224,65 @@ try {
   report.steps.push({ name: 'mouse-look', data: { ...aimed, passed: !!aimed.hit } });
   report.screenshots.push(await screenshot('01-terrain'));
 
-  const before = await evaluate('game.player.getState().position');
-  await sendKey('KeyW', 'w', 87, true);
-  await sleep(2500);
-  await sendKey('KeyW', 'w', 87, false);
-  await sleep(300);
-  let after = await evaluate('game.player.getState().position');
-  let distance = Math.hypot(after.x - before.x, after.z - before.z);
-  if (distance <= 0.5) {
-    // Terrain may block forward movement; verify the opposite direction too.
-    await sendKey('KeyS', 's', 83, true);
-    await sleep(1800);
-    await sendKey('KeyS', 's', 83, false);
+  // Probe for an open, supported corridor using read-only raycasts, then verify
+  // both W and S against the camera direction. A one-way distance test is not enough.
+  const movementProbe = await evaluate(`(() => {
+    const g = game, p = g.player.getState().position;
+    const directions = [{x:0,z:-1},{x:1,z:0},{x:0,z:1},{x:-1,z:0}];
+    for (const direction of directions) {
+      const low = g.world.raycast({x:p.x,y:p.y+0.2,z:p.z}, direction, 4);
+      const high = g.world.raycast({x:p.x,y:p.y+1.5,z:p.z}, direction, 4);
+      const grounds = [1,2,3].map(distance => g.world.raycast(
+        {x:p.x+direction.x*distance, y:p.y+1, z:p.z+direction.z*distance},
+        {x:0,y:-1,z:0}, 6));
+      const safeDescent = grounds.every(ground => ground && ground.y + 1 <= p.y + 0.05 && ground.y + 1 >= p.y - 1.1 && g.world.getBlock(ground.x,ground.y,ground.z) !== 9);
+      if (!low && !high && safeDescent) {
+        return {direction, grounds, eyeY:g.camera.position.y};
+      }
+    }
+    return null;
+  })()`);
+  let before = await evaluate('game.player.getState().position');
+  let after = before;
+  let afterBack = before;
+  let forwardDistance = 0, backwardDistance = 0;
+  let afterWalkInput = null, movementView = null, duringWalk = null;
+  if (movementProbe) {
+    const walkForward = movementProbe.direction;
+    await lookAt({ x:before.x + walkForward.x*6, y:movementProbe.eyeY, z:before.z + walkForward.z*6 });
+    movementView = await aim();
+    await sendKey('KeyW', 'w', 87, true);
+    await sleep(300);
+    duringWalk = await evaluate(`(() => {
+      const p = game.player, d = game.camera.position.clone();
+      game.camera.getWorldDirection(d);
+      return {input:{forward:p.input.forward,backward:p.input.backward}, velocity:{...p.getState().velocity}, direction:{x:d.x,y:d.y,z:d.z}, position:{...p.getState().position}};
+    })()`);
+    after = await waitForValue(`(() => {
+      const p = game.player.getState().position, b = ${JSON.stringify(before)}, d = ${JSON.stringify(walkForward)};
+      return {...p, forwardDistance:(p.x-b.x)*d.x+(p.z-b.z)*d.z};
+    })()`, v => v.forwardDistance > 1.5, 4000);
+    await sendKey('KeyW', 'w', 87, false);
     await sleep(300);
     after = await evaluate('game.player.getState().position');
-    distance = Math.hypot(after.x - before.x, after.z - before.z);
+    forwardDistance = (after.x-before.x)*walkForward.x + (after.z-before.z)*walkForward.z;
+
+    await waitForValue('game.player.getState().isGrounded', grounded => grounded, 3000);
+    // Returning along a downhill probe may require jumping back up a full block.
+    await sendKey('Space', ' ', 32, true);
+    await sendKey('KeyS', 's', 83, true);
+    await waitForValue(`(() => {
+      const p = game.player.getState().position, b = ${JSON.stringify(after)}, d = ${JSON.stringify(walkForward)};
+      return {...p, backwardDistance:(p.x-b.x)*d.x+(p.z-b.z)*d.z};
+    })()`, v => v.backwardDistance < -1.5, 5000);
+    await sendKey('KeyS', 's', 83, false);
+    await sendKey('Space', ' ', 32, false);
+    await sleep(300);
+    afterBack = await evaluate('game.player.getState().position');
+    backwardDistance = (afterBack.x-after.x)*walkForward.x + (afterBack.z-after.z)*walkForward.z;
+    afterWalkInput = await evaluate('({forward:game.player.input.forward,backward:game.player.input.backward})');
   }
-  report.steps.push({ name: 'walk-forward', data: { before, after, distance, passed: distance > 0.5 } });
+  report.steps.push({ name: 'walk-forward', data: { movementProbe, movementView, duringWalk, before, after, afterBack, forwardDistance, backwardDistance, afterWalkInput, passed: !!movementProbe && forwardDistance > 1.2 && backwardDistance < -1.2 && !afterWalkInput?.forward && !afterWalkInput?.backward } });
 
   // Re-acquire a solid target after walking before placing or mining.
   aimed = await aim();
@@ -213,23 +312,26 @@ try {
   const placePassed = !!placeTarget && placedType === 3 && stoneCountAfter === stoneCountBefore - 1 && placeCalls.length === 1;
   report.steps.push({ name: 'place-stone', data: { selectedSlot, target: placeTarget, stoneCountBefore, stoneCountAfter, placeCalls, resultingType: placedType, passed: placePassed } });
 
-  // Step back as a player would, then place a table against the new stone block.
-  await sendKey('KeyS', 's', 83, true);
-  await waitForValue('game.player.getState().position.z', z => z > 1.2, 12000);
-  await sendKey('KeyS', 's', 83, false);
-  await sleep(250);
+  // Place a table against a nearby face without walking off the probed corridor.
   await tapKey('Digit4', '4', 52);
   await sleep(250);
+  if (placeTarget) {
+    const stoneCenter = {x:placeTarget.x+0.5,y:placeTarget.y+0.5,z:placeTarget.z+0.5};
+    await waitForValue('game.player.getState().isGrounded', grounded => grounded, 3000);
+    await lookAt(stoneCenter);
+    await sendKey('KeyS', 's', 83, true);
+    await sleep(450);
+    await sendKey('KeyS', 's', 83, false);
+    await sleep(300);
+    await lookAt(stoneCenter);
+    await sleep(250);
+  }
   aimed = await aim();
   for (let i = 0; i < 4 && !aimed.hit; i++) {
     await dragDown();
     aimed = await aim();
   }
-  // Aim slightly farther away so the placement cell is outside the player AABB.
-  if (aimed.hit) {
-    await dragUp(30);
-    aimed = await aim();
-  }
+  aimed = await avoidPlayerCell(aimed);
   const tablePosition = aimed.place;
   const tableDebug = await evaluate('({position:game.player.getState().position,item:game.player.getSelectedItem(),hit:game.world.raycast(game.camera.position,game.camera.getWorldDirection(game.camera.position.clone()),5)})');
   await click('right');
@@ -303,7 +405,28 @@ try {
   await waitReady();
   await click('left');
   const nightData = await waitForValue('({time:game.world.getTimeOfDay(),entities:game.world.getEntities().length,visibleModels:game.mobRenderer.models.size})', v => v.entities > 0, 20000);
-  report.steps.push({ name: 'night-mobs', data: { ...nightData, passed: nightData.entities > 0 && nightData.visibleModels === nightData.entities } });
+  const nightLighting = await evaluate(`(() => {
+    const g = game, color = g.scene.background;
+    return { skyBrightness:color ? (color.r+color.g+color.b)/3 : null, sunIntensity:g.scene.sunLight?.intensity ?? null, moonIntensity:g.scene.moonLight?.intensity ?? null };
+  })()`);
+  report.steps.push({ name: 'night-lighting', data: { ...nightLighting, passed: nightLighting.skyBrightness !== null && nightLighting.skyBrightness < 0.3 && nightLighting.sunIntensity !== null && nightLighting.sunIntensity <= 0.1001 } });
+  const nearest = await evaluate(`(() => {
+    const g = game, p = g.player.getState().position;
+    const mobs = g.world.getEntities().map(e => ({ id:e.id, type:e.type, position:e.position, distance:Math.hypot(e.position.x-p.x, e.position.y-p.y, e.position.z-p.z) }));
+    mobs.sort((a,b) => a.distance - b.distance);
+    return mobs[0] ?? null;
+  })()`);
+  if (nearest) await lookAt({ x: nearest.position.x, y: nearest.position.y + 1, z: nearest.position.z });
+  await sleep(400);
+  const visibility = await evaluate(`(() => {
+    const g = game, id = ${nearest?.id ?? -1};
+    const e = g.world.getEntities().find(e => e.id === id);
+    if (!e) return { onScreen:false };
+    const v = new g.camera.position.constructor(e.position.x, e.position.y + 1, e.position.z);
+    v.project(g.camera);
+    return { onScreen:Math.abs(v.x) < 1 && Math.abs(v.y) < 1 && v.z > -1 && v.z < 1, ndc:{x:v.x,y:v.y,z:v.z} };
+  })()`);
+  report.steps.push({ name: 'night-mobs', data: { ...nightData, nearest, visibility, passed: nightData.entities > 0 && nightData.visibleModels === nightData.entities && !!nearest && nearest.distance < 60 && visibility.onScreen } });
   report.screenshots.push(await screenshot('04-night-mobs'));
 
   await cdp('Page.navigate', { url: `${GAME_URL}&time=22500` });
@@ -314,7 +437,7 @@ try {
   report.steps.push({ name: 'day-despawn', data: { spawnedBeforeDawn, ...dayData, passed: spawnedBeforeDawn > 0 && dayData.time >= 23000 && dayData.entities === 0 } });
 
   report.screenshots.push(await screenshot('05-final'));
-  const requiredSteps = ['world-ready','canvas-click','mouse-look','walk-forward','place-stone','crafting-table-interaction','crafting-recipe','mine-block','inventory-open','inventory-close','night-mobs','day-despawn'];
+  const requiredSteps = ['world-ready','spawn-on-land','canvas-click','mouse-look','walk-forward','place-stone','crafting-table-interaction','crafting-recipe','mine-block','inventory-open','inventory-close','night-mobs','night-lighting','day-despawn'];
   report.failures = requiredSteps.filter(name => report.steps.find(s => s.name === name)?.data?.passed !== true);
   report.passed = report.failures.length === 0 && errors.length === 0;
 } catch (error) {

@@ -1,0 +1,60 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import * as THREE from 'three';
+import { PlayerController } from '../../src/player/controller.ts';
+import { WorldManager } from '../../src/world/world.ts';
+import { BlockType } from '../../src/types/index.ts';
+
+test('survival W/S follow the camera and a wall stops only forward motion', () => {
+  const listeners = new Map<string, Function>();
+  const canvas = {
+    id: 'game-canvas',
+    addEventListener(type: string, listener: Function) { listeners.set(type, listener); },
+    focus() {},
+    requestPointerLock() { return Promise.resolve(); },
+  };
+  (globalThis as any).document = {
+    activeElement: canvas,
+    pointerLockElement: null,
+    addEventListener() {},
+    getElementById() { return null; },
+  };
+
+  const world = new WorldManager({ seed: 19 });
+  world.getChunk({ x: 0, z: 0 });
+  for (let x = 4; x <= 13; x++) {
+    for (let z = 4; z <= 14; z++) {
+      for (let y = 76; y <= 90; y++) world.setBlock(x, y, z, BlockType.AIR);
+      world.setBlock(x, 75, z, BlockType.STONE);
+    }
+  }
+  // A full-height wall north of the player; forward should stop at z = 7.3.
+  for (let x = 7; x <= 9; x++) {
+    for (let y = 76; y <= 78; y++) world.setBlock(x, y, 6, BlockType.STONE);
+  }
+
+  const camera = new THREE.PerspectiveCamera();
+  const player = new PlayerController(world, camera, { domElement: canvas } as any, {
+    position: { x: 8.5, y: 76, z: 8.5 },
+    velocity: { x: 0, y: 0, z: 0 },
+  });
+  const input = (player as any).input;
+  player.update(0.05);
+  assert.equal(player.getState().isGrounded, true);
+
+  input.forward = true;
+  for (let tick = 0; tick < 20; tick++) player.update(0.05);
+  input.forward = false;
+  const forwardPosition = { ...player.getState().position };
+  assert.ok(Math.abs(forwardPosition.x - 8.5) < 1e-6, `sideways ejection: ${forwardPosition.x}`);
+  assert.ok(forwardPosition.z >= 7.29 && forwardPosition.z < 7.8,
+    `forward did not stop at the north wall: ${forwardPosition.z}`);
+
+  input.backward = true;
+  for (let tick = 0; tick < 20; tick++) player.update(0.05);
+  input.backward = false;
+  const backwardPosition = player.getState().position;
+  assert.ok(backwardPosition.z > forwardPosition.z + 2,
+    `S did not move away from the wall: ${forwardPosition.z} -> ${backwardPosition.z}`);
+  assert.ok(Math.abs(backwardPosition.x - 8.5) < 1e-6, `backward sideways ejection: ${backwardPosition.x}`);
+});

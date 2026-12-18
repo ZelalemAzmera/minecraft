@@ -408,7 +408,8 @@ private blockEntityOpen: boolean = false;
     const dayProgress = timeOfDay / 24000;
     
     // Sun position
-    const sunAngle = dayProgress * Math.PI * 2 - Math.PI / 2;
+    // Minecraft time: 0 sunrise, 6000 noon, 12000 sunset, 18000 midnight.
+    const sunAngle = dayProgress * Math.PI * 2;
     const sunHeight = Math.sin(sunAngle);
     const sunX = Math.cos(sunAngle);
     

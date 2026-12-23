@@ -116,7 +116,8 @@ export class PlayerController {
     world: WorldManager,
     camera: THREE.Camera,
     renderer: THREE.WebGLRenderer,
-    initialState?: Partial<PlayerState>
+    initialState?: Partial<PlayerState>,
+    testLoadout: boolean = false
   ) {
     this.world = world;
     this.camera = camera;
@@ -149,16 +150,19 @@ export class PlayerController {
       ...initialState,
     };
     
-    // Initialize hotbar with some items
-    this.state.inventory.slots[0] = { type: BlockType.DIRT, count: 64 };
-    this.state.inventory.slots[1] = { type: BlockType.STONE, count: 64 };
-    this.state.inventory.slots[2] = { type: BlockType.WOOD_PLANKS, count: 64 };
-    this.state.inventory.slots[3] = { type: BlockType.CRAFTING_TABLE, count: 1 };
-    this.state.inventory.slots[4] = { type: BlockType.TORCH, count: 64 };
-    this.state.inventory.slots[5] = { type: BlockType.COBBLESTONE, count: 64 };
-    this.state.inventory.slots[6] = { type: ItemType.IRON_PICKAXE, count: 1 };
-    this.state.inventory.slots[7] = { type: ItemType.COOKED_BEEF, count: 16 };
-    this.state.inventory.slots[8] = { type: ItemType.BUCKET, count: 1 };
+    // Normal survival starts empty. The explicit test loadout is selected only by
+    // an initial URL scenario, never by runtime console/state mutation.
+    if (testLoadout) {
+      this.state.inventory.slots[0] = { type: BlockType.DIRT, count: 64 };
+      this.state.inventory.slots[1] = { type: BlockType.STONE, count: 64 };
+      this.state.inventory.slots[2] = { type: BlockType.WOOD_PLANKS, count: 64 };
+      this.state.inventory.slots[3] = { type: BlockType.CRAFTING_TABLE, count: 1 };
+      this.state.inventory.slots[4] = { type: BlockType.TORCH, count: 64 };
+      this.state.inventory.slots[5] = { type: BlockType.COBBLESTONE, count: 64 };
+      this.state.inventory.slots[6] = { type: ItemType.IRON_PICKAXE, count: 1 };
+      this.state.inventory.slots[7] = { type: ItemType.COOKED_BEEF, count: 16 };
+      this.state.inventory.slots[8] = { type: ItemType.BUCKET, count: 1 };
+    }
     
     // Set up pointer lock
     this.setupPointerLock();

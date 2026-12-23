@@ -1,5 +1,6 @@
 import { PlayerState, GameMode, ItemStack, BlockType, ItemType } from '../types';
 import { getBlockDefinition, BLOCK_DEFINITIONS } from '../world/blocks';
+import { getItemIcon } from './itemIcons';
 
 /** HUD element positions */
 const HUD_SCALE = 1; // Can be adjusted for UI scale
@@ -458,78 +459,6 @@ function getFacingDirection(yaw: number): string {
 /** Get biome name (placeholder) */
 function getBiomeName(x: number, z: number): string {
   return 'Plains'; // Would query world
-}
-
-/** Get item icon as CSS background-image */
-function getItemIcon(type: BlockType | ItemType): string {
-  // In a real implementation, this would use a texture atlas
-  // For now, return a colored square based on block type
-  const colors: Record<number, string> = {
-    [BlockType.AIR]: 'transparent',
-    [BlockType.GRASS]: '#5d9b3b',
-    [BlockType.DIRT]: '#8b6b42',
-    [BlockType.STONE]: '#7a7a7a',
-    [BlockType.COBBLESTONE]: '#6b6b6b',
-    [BlockType.WOOD_PLANKS]: '#c19a6b',
-    [BlockType.WOOD_LOG]: '#8b5a2b',
-    [BlockType.LEAVES]: '#2d6b1e',
-    [BlockType.SAND]: '#e8d8a8',
-    [BlockType.WATER]: '#3a7bd5',
-    [BlockType.BEDROCK]: '#1a1a1a',
-    [BlockType.COAL_ORE]: '#3a3a3a',
-    [BlockType.IRON_ORE]: '#8b6b4a',
-    [BlockType.GOLD_ORE]: '#d4a82a',
-    [BlockType.DIAMOND_ORE]: '#3ac8d4',
-    [BlockType.CRAFTING_TABLE]: '#8b6b42',
-    [BlockType.FURNACE]: '#6b5b4a',
-    [BlockType.CHEST]: '#8b5a2b',
-    [BlockType.TORCH]: '#ffaa00',
-    [BlockType.REDSTONE_ORE]: '#8b2a2a',
-    [BlockType.REDSTONE_BLOCK]: '#ff0000',
-    [BlockType.GLASS]: '#a8d0e8',
-    [BlockType.GLOWSTONE]: '#ffff8a',
-    [BlockType.TNT]: '#d42a2a',
-    [BlockType.OBSIDIAN]: '#1a0a2a',
-    [BlockType.END_STONE]: '#e8d8c8',
-    [BlockType.NETHERRACK]: '#8b3a2a',
-    [BlockType.SOUL_SAND]: '#a87a6a',
-    [BlockType.QUARTZ_BLOCK]: '#f0e0d0',
-    [ItemType.STICK]: '#8b5a2b',
-    [ItemType.COAL]: '#3a3a3a',
-    [ItemType.IRON_INGOT]: '#c8c8d8',
-    [ItemType.GOLD_INGOT]: '#e8c84a',
-    [ItemType.DIAMOND]: '#3ac8d4',
-    [ItemType.REDSTONE]: '#d52f2f',
-    [ItemType.WOODEN_PICKAXE]: '#a77b48',
-    [ItemType.STONE_PICKAXE]: '#888888',
-    [ItemType.IRON_PICKAXE]: '#c8c8d8',
-    [ItemType.DIAMOND_PICKAXE]: '#3ac8d4',
-    [ItemType.WOODEN_AXE]: '#a77b48',
-    [ItemType.STONE_AXE]: '#888888',
-    [ItemType.IRON_AXE]: '#c8c8d8',
-    [ItemType.DIAMOND_AXE]: '#3ac8d4',
-    [ItemType.WOODEN_SWORD]: '#a77b48',
-    [ItemType.STONE_SWORD]: '#888888',
-    [ItemType.IRON_SWORD]: '#c8c8d8',
-    [ItemType.DIAMOND_SWORD]: '#3ac8d4',
-    [ItemType.COOKED_BEEF]: '#8b3a2a',
-    [ItemType.BREAD]: '#d4b88a',
-    [ItemType.BUCKET]: '#888888',
-    [ItemType.WATER_BUCKET]: '#3a7bd5',
-    [ItemType.LAVA_BUCKET]: '#ff6a00',
-  };
-  
-  const color = colors[type] || '#8a8a8a';
-  return `linear-gradient(45deg, ${color} 0%, ${adjustColor(color, -20)} 100%)`;
-}
-
-/** Adjust color brightness */
-function adjustColor(color: string, amount: number): string {
-  const hex = color.replace('#', '');
-  const r = Math.max(0, Math.min(255, parseInt(hex.substr(0, 2), 16) + amount));
-  const g = Math.max(0, Math.min(255, parseInt(hex.substr(2, 2), 16) + amount));
-  const b = Math.max(0, Math.min(255, parseInt(hex.substr(4, 2), 16) + amount));
-  return `#${r.toString(16).padStart(2, '0')}${g.toString(16).padStart(2, '0')}${b.toString(16).padStart(2, '0')}`;
 }
 
 /** Show/hide debug overlay */

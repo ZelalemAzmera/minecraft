@@ -2,37 +2,9 @@ import { ItemStack, BlockType, ItemType, BlockEntity, Inventory } from '../types
 import { BLOCK_DEFINITIONS } from '../world/blocks';
 import { CRAFTING_RECIPES } from './inventory';
 import { addItem, canAddItem, canAddItems, consumeIngredients, findMatchingRecipe } from '../crafting/engine';
+import { getItemIcon } from './itemIcons';
 
 type SlotTarget = 'player' | 'block';
-
-const ITEM_COLORS: Record<number, string> = {
-  [BlockType.AIR]: 'transparent', [BlockType.GRASS]: '#5d9b3b', [BlockType.DIRT]: '#8b6b42',
-  [BlockType.STONE]: '#7a7a7a', [BlockType.COBBLESTONE]: '#6b6b6b', [BlockType.WOOD_PLANKS]: '#c19a6b',
-  [BlockType.WOOD_LOG]: '#8b5a2b', [BlockType.LEAVES]: '#2d6b1e', [BlockType.SAND]: '#e8d8a8',
-  [BlockType.WATER]: '#3a7bd5', [BlockType.BEDROCK]: '#1a1a1a', [BlockType.COAL_ORE]: '#3a3a3a',
-  [BlockType.IRON_ORE]: '#8b6b4a', [BlockType.GOLD_ORE]: '#d4a82a', [BlockType.DIAMOND_ORE]: '#3ac8d4',
-  [BlockType.CRAFTING_TABLE]: '#8b6b42', [BlockType.FURNACE]: '#6b5b4a', [BlockType.CHEST]: '#8b5a2b',
-  [BlockType.TORCH]: '#ffaa00', [BlockType.REDSTONE_ORE]: '#8b2a2a', [BlockType.REDSTONE_BLOCK]: '#ff0000',
-  [BlockType.GLASS]: '#a8d0e8', [BlockType.GLOWSTONE]: '#ffff8a', [BlockType.TNT]: '#d42a2a',
-  [BlockType.OBSIDIAN]: '#1a0a2a', [ItemType.DIAMOND]: '#3ac8d4', [ItemType.IRON_INGOT]: '#c8c8d8',
-  [ItemType.GOLD_INGOT]: '#e8c84a', [ItemType.COAL]: '#3a3a3a', [ItemType.STICK]: '#8b6b42',
-  [ItemType.COOKED_BEEF]: '#8b3a2a', [ItemType.BREAD]: '#d4b88a', [ItemType.BUCKET]: '#888888',
-  [ItemType.WATER_BUCKET]: '#3a7bd5', [ItemType.LAVA_BUCKET]: '#ff6a00', [ItemType.IRON_PICKAXE]: '#c8c8d8',
-  [ItemType.IRON_AXE]: '#c8c8d8', [ItemType.IRON_SHOVEL]: '#c8c8d8', [ItemType.IRON_SWORD]: '#c8c8d8',
-};
-
-function itemIcon(type: number): string {
-  const color = ITEM_COLORS[type] || '#ff00ff';
-  return `linear-gradient(135deg, ${color} 0%, ${color} 100%)`;
-}
-
-function shade(color: string, amount: number): string {
-  const hex = color.replace('#', '');
-  const r = Math.max(0, Math.min(255, parseInt(hex.substr(0, 2), 16) + amount));
-  const g = Math.max(0, Math.min(255, parseInt(hex.substr(2, 2), 16) + amount));
-  const b = Math.max(0, Math.min(255, parseInt(hex.substr(4, 2), 16) + amount));
-  return `#${r.toString(16).padStart(2, '0')}${g.toString(16).padStart(2, '0')}${b.toString(16).padStart(2, '0')}`;
-}
 
 function makeSlot(index: number, target: SlotTarget, onClick: (i: number, e: MouseEvent) => void, onRightClick: (i: number, e: MouseEvent) => void): HTMLElement {
   const slot = document.createElement('div');
@@ -232,7 +204,7 @@ export abstract class BlockEntityUI {
       const icon = slotEl.querySelector('.slot-icon') as HTMLElement;
       const count = slotEl.querySelector('.slot-count') as HTMLElement;
       if (item) {
-        icon.style.backgroundImage = itemIcon(item.type);
+        icon.style.backgroundImage = getItemIcon(item.type);
         count.textContent = item.count > 1 ? String(item.count) : '';
       } else {
         icon.style.backgroundImage = '';
@@ -431,7 +403,7 @@ export class CraftingTableUI extends BlockEntityUI {
     const res = this.container.querySelector('#crafting-result') as HTMLElement | null;
     if (res) {
       const icon = res.querySelector('.result-icon') as HTMLElement;
-      if (this.craftingResult) { icon.style.backgroundImage = itemIcon(this.craftingResult.type); res.style.borderColor = '#0f0'; }
+      if (this.craftingResult) { icon.style.backgroundImage = getItemIcon(this.craftingResult.type); res.style.borderColor = '#0f0'; }
       else { icon.style.backgroundImage = ''; res.style.borderColor = '#666'; }
     }
   }

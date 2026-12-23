@@ -150,7 +150,8 @@ private blockEntityOpen: boolean = false;
   
   /** Initialize player controller */
   private initPlayer(): void {
-    this.player = new PlayerController(this.world, this.camera, this.renderer);
+    const testLoadout = new URLSearchParams(window.location.search).get('loadout') === 'test';
+    this.player = new PlayerController(this.world, this.camera, this.renderer, undefined, testLoadout);
     
     // Set up callbacks
     this.player.setOnBlockBreak((x, y, z, drops) => {
@@ -305,17 +306,21 @@ private blockEntityOpen: boolean = false;
       this.fpsUpdateTime = elapsedTime;
     }
     
-    if (!this.isPaused && !this.inventoryOpen && !this.blockEntityOpen) {
+    const uiOpen = this.inventoryOpen || this.blockEntityOpen;
+    if (!this.isPaused) {
       this.simulationAccumulator = Math.min(this.simulationAccumulator + deltaTime, SIMULATION_STEP * MAX_SIMULATION_STEPS);
       let steps = 0;
       while (this.simulationAccumulator >= SIMULATION_STEP && steps < MAX_SIMULATION_STEPS) {
-        this.simulate(SIMULATION_STEP);
+        this.simulate(SIMULATION_STEP, !uiOpen);
         this.simulationAccumulator -= SIMULATION_STEP;
         steps++;
       }
     } else {
       this.simulationAccumulator = 0;
     }
+    
+    // Keep an open block-entity UI (e.g. furnace progress) live between ticks.
+    if (this.blockEntityUI) this.blockEntityUI.update();
     
     // Render block meshes
     this.blockRenderer.render(elapsedTime);
@@ -339,9 +344,13 @@ private blockEntityOpen: boolean = false;
   };
   
   /** Advance gameplay by one deterministic 50 ms simulation tick. */
-  private simulate(deltaTime: number): void {
-    this.player.update(deltaTime);
-    this.updateBlockHighlight();
+  private simulate(deltaTime: number, playerActive: boolean = true): void {
+    // World keeps ticking while an inventory/furnace UI is open so furnaces can
+    // smelt; player movement and hostile mobs pause while the UI is up.
+    if (playerActive) {
+      this.player.update(deltaTime);
+      this.updateBlockHighlight();
+    }
     this.world.update(deltaTime);
 
     this.redstoneTimer += deltaTime;
@@ -350,10 +359,12 @@ private blockEntityOpen: boolean = false;
       this.redstoneTimer = 0;
     }
 
-    updateMobs(this.world, {
-      getPlayerPosition: () => this.player.getState().position,
-      damagePlayer: (amount: number) => this.player.damage(amount),
-    }, deltaTime);
+    if (playerActive) {
+      updateMobs(this.world, {
+        getPlayerPosition: () => this.player.getState().position,
+        damagePlayer: (amount: number) => this.player.damage(amount),
+      }, deltaTime);
+    }
     this.mobRenderer.update(this.world.getEntities());
     this.updateChunkMeshes();
     this.updateSky();
@@ -485,6 +496,7 @@ private blockEntityOpen: boolean = false;
     this.inventoryUI.setOnClose(() => {
       this.inventoryOpen = false;
       this.inventoryUI = null;
+      this.canvas.focus({ preventScroll: true });
     });
     this.inventoryUI.setOnChange(() => {
       this.updateHUD();
@@ -500,6 +512,9 @@ private blockEntityOpen: boolean = false;
     }
     this.inventoryOpen = false;
     this.player.clearTransientInput();
+    // Return keyboard and right-drag mouse-look focus to the game canvas when
+    // the UI closes by keyboard, without requiring an extra click.
+    this.canvas.focus({ preventScroll: true });
     try { this.canvas.requestPointerLock()?.catch(() => {}); } catch { /* embedded fallback */ }
   }
 
@@ -538,6 +553,7 @@ private blockEntityOpen: boolean = false;
     this.blockEntityUI.setOnClose(() => {
       this.blockEntityOpen = false;
       this.blockEntityUI = null;
+      this.canvas.focus({ preventScroll: true });
       try { this.canvas.requestPointerLock()?.catch(() => {}); } catch { /* embedded fallback */ }
     });
     this.blockEntityUI.setOnChange(() => {
@@ -554,6 +570,7 @@ private blockEntityOpen: boolean = false;
     }
     this.blockEntityOpen = false;
     this.player.clearTransientInput();
+    this.canvas.focus({ preventScroll: true });
     try { this.canvas.requestPointerLock()?.catch(() => {}); } catch { /* embedded fallback */ }
   }
   

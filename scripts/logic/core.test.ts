@@ -1,9 +1,11 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { BlockType, ItemType } from '../../src/types/index.ts';
+import { BlockType, ItemType, BlockEntity } from '../../src/types/index.ts';
 import { Chunk } from '../../src/world/chunk.ts';
 import { WorldGenerator } from '../../src/world/generator.ts';
 import { WorldManager } from '../../src/world/world.ts';
+import { FURNACE_COOK_TIME, getFuelBurnTime, tickFurnace } from '../../src/world/furnace.ts';
+import { FALLBACK_ICON_COLOR, getItemIcon, getItemIconColor } from '../../src/ui/itemIcons.ts';
 import { addItem, canAddItems, consumeIngredients, findMatchingRecipe } from '../../src/crafting/engine.ts';
 
 test('chunk serialization round-trips multiple blocks and sections', () => {
@@ -41,6 +43,30 @@ test('trees actually generate with the survival seed', () => {
     }
   }
   assert.ok(logs > 20, `expected a wooded world, found ${logs} logs in 25 chunks`);
+});
+
+test('ore progression generates coal, iron, and diamond at valid depths', () => {
+  const generator = new WorldGenerator(4459656);
+  const found = { coal: 0, iron: 0, diamond: 0 };
+  for (let cx = -2; cx <= 2; cx++) {
+    for (let cz = -2; cz <= 2; cz++) {
+      const chunk = generator.generateChunk({ x: cx, z: cz });
+      for (let sectionY = 0; sectionY < chunk.sections.length; sectionY++) {
+        const section = chunk.sections[sectionY];
+        if (!section) continue;
+        for (let index = 0; index < section.blocks.length; index++) {
+          const block = section.blocks[index];
+          const y = sectionY * 16 + Math.floor(index / 256);
+          if (block === BlockType.COAL_ORE) found.coal++;
+          if (block === BlockType.IRON_ORE && y <= 64) found.iron++;
+          if (block === BlockType.DIAMOND_ORE && y <= 16) found.diamond++;
+        }
+      }
+    }
+  }
+  assert.ok(found.coal > 0, 'no coal generated');
+  assert.ok(found.iron > 0, 'no iron generated at or below y=64');
+  assert.ok(found.diamond > 0, 'no diamond generated at or below y=16');
 });
 
 test('spawn is dry open ground near wood for several seeds', () => {
@@ -137,4 +163,66 @@ test('grouped return capacity cannot duplicate or partially lose items', () => {
   assert.equal(canAddItems(inventory, [{ type: BlockType.DIRT, count: 32 }]), true);
   assert.equal(addItem(inventory, { type: BlockType.DIRT, count: 32 }), true);
   assert.equal(inventory.slots[0]?.count, 64);
+});
+
+test('furnace smelts iron ore with fuel and respects cook time', () => {
+  const furnace: BlockEntity = {
+    type: BlockType.FURNACE, x: 0, y: 0, z: 0,
+    data: { inventory: [
+      { type: BlockType.IRON_ORE, count: 3 },
+      { type: ItemType.COAL, count: 1 },
+      null,
+    ] },
+  };
+  tickFurnace(furnace);
+  const inv = furnace.data.inventory as Array<{ type: number; count: number } | null>;
+  assert.equal(inv[0]?.count, 3, 'input consumed too early');
+  assert.equal(inv[2], null, 'output appeared before cooking');
+  assert.ok((furnace.data.fuelTime as number) > 0, 'fuel did not ignite');
+  assert.ok((furnace.data.cookTime as number) > 0, 'cook progress did not start');
+
+  for (let i = 1; i < FURNACE_COOK_TIME; i++) tickFurnace(furnace);
+  assert.equal(inv[2]?.type, ItemType.IRON_INGOT);
+  assert.equal(inv[2]?.count, 1);
+  assert.equal(inv[0]?.count, 2);
+
+  // One coal (1600 ticks) is enough to finish all three ores.
+  for (let i = 0; i < FURNACE_COOK_TIME * 2 + 5; i++) tickFurnace(furnace);
+  assert.equal(inv[0], null);
+  assert.equal(inv[2]?.count, 3);
+  assert.equal(inv[1], null, 'coal should be fully consumed');
+});
+
+test('furnace requires fuel and accepts wooden plank fuel', () => {
+  const furnace: BlockEntity = {
+    type: BlockType.FURNACE, x: 0, y: 0, z: 0,
+    data: { inventory: [{ type: BlockType.IRON_ORE, count: 1 }, null, null] },
+  };
+  for (let i = 0; i < FURNACE_COOK_TIME + 10; i++) tickFurnace(furnace);
+  const inv = furnace.data.inventory as Array<{ type: number; count: number } | null>;
+  assert.equal(inv[2], null, 'furnace smelted without fuel');
+  assert.equal(furnace.data.cookTime, 0);
+
+  inv[1] = { type: BlockType.WOOD_PLANKS, count: 2 };
+  for (let i = 0; i < FURNACE_COOK_TIME; i++) tickFurnace(furnace);
+  assert.equal(inv[2]?.type, ItemType.IRON_INGOT);
+  assert.equal(inv[0], null);
+  assert.equal(getFuelBurnTime(BlockType.WOOD_PLANKS), 300);
+  assert.equal(getFuelBurnTime(ItemType.COAL), 1600);
+  assert.equal(getFuelBurnTime(BlockType.STONE), 0);
+});
+
+test('every block and item has a dedicated icon color and gradient', () => {
+  const blockTypes = Object.values(BlockType).filter((v): v is BlockType => typeof v === 'number');
+  const itemTypes = Object.values(ItemType).filter((v): v is ItemType => typeof v === 'number');
+  for (const type of [...blockTypes, ...itemTypes]) {
+    const color = getItemIconColor(type);
+    assert.notEqual(color.toLowerCase(), '#ff00ff', `type ${type} fell back to missing magenta`);
+    assert.notEqual(color, FALLBACK_ICON_COLOR, `type ${type} has no dedicated color`);
+    if (type !== BlockType.AIR) {
+      assert.match(color, /^#[0-9a-f]{6}$/i, `type ${type} has an invalid color`);
+      const icon = getItemIcon(type);
+      assert.ok(icon.startsWith('linear-gradient(') && !icon.includes('ff00ff'), `type ${type} has a bad gradient`);
+    }
+  }
 });

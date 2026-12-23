@@ -1,8 +1,13 @@
 import fs from 'node:fs';
 import path from 'node:path';
+import { runSurvivalScenario } from './survival-scenario.mjs';
 
 const CDP_HTTP = 'http://localhost:9222';
-const GAME_URL = process.env.GAME_URL || 'http://localhost:3011/?seed=4459656';
+// The prefilled hotbar loadout exists only for the regression suite; survival
+// must always start from the normal empty-inventory URL.
+const GAME_URL = process.env.GAME_URL || (process.env.SCENARIO === 'survival'
+  ? 'http://localhost:3011/?seed=4459656'
+  : 'http://localhost:3011/?seed=4459656&loadout=test');
 const OUT = process.env.PLAYTEST_OUT || 'C:/Users/zelal/AppData/Local/Temp/opencode/minecraft-playtest';
 fs.mkdirSync(OUT, { recursive: true });
 const sleep = ms => new Promise(r => setTimeout(r, ms));
@@ -177,6 +182,10 @@ try {
   await cdp('Runtime.enable');
   await cdp('Log.enable');
   await cdp('Emulation.setDeviceMetricsOverride', { width: 1280, height: 720, deviceScaleFactor: 1, mobile: false });
+  if (process.env.SCENARIO === 'survival') {
+    await runSurvivalScenario({ report, cdp, evaluate, screenshot, sendKey, tapKey, click,
+      clickElement, waitForValue, waitReady, lookAt, aim, mouse, sleep, GAME_URL });
+  } else {
   await cdp('Page.navigate', { url: GAME_URL });
   await waitReady();
   const readyData = await evaluate('({chunks:game.world.getLoadedChunkCount(), stats:game.blockRenderer.stats, position:game.player.getState().position})');
@@ -380,7 +389,10 @@ try {
   await mouse('mousePressed', 640, 360, 'left', 1);
   await sleep(400);
   const duringMine = await evaluate('({progress:game.player.breakProgress,breaking:game.player.breakingBlock,left:game.player.input.leftClick,blockUI:game.blockEntityOpen,inventory:game.inventoryOpen})');
-  await waitForValue('window.__breakCalls.length', count => count > 0, 10000);
+  // A crafting table takes 2.5s of simulated time to break. Under the software
+  // renderer the simulation can advance slower than wall time, so allow a
+  // generous real-time window rather than a barely-sufficient 10s.
+  await waitForValue('window.__breakCalls.length', count => count > 0, 25000);
   await mouse('mouseReleased', 640, 360, 'left', 1);
   await sleep(300);
   const brokenType = breakTarget ? await evaluate(`game.world.getBlock(${breakTarget.x},${breakTarget.y},${breakTarget.z})`) : null;
@@ -440,6 +452,7 @@ try {
   const requiredSteps = ['world-ready','spawn-on-land','canvas-click','mouse-look','walk-forward','place-stone','crafting-table-interaction','crafting-recipe','mine-block','inventory-open','inventory-close','night-mobs','night-lighting','day-despawn'];
   report.failures = requiredSteps.filter(name => report.steps.find(s => s.name === name)?.data?.passed !== true);
   report.passed = report.failures.length === 0 && errors.length === 0;
+  }
 } catch (error) {
   report.fatal = error.stack || String(error);
   report.passed = false;

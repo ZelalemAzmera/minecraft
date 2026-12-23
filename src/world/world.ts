@@ -2,6 +2,7 @@ import { BlockType, CHUNK_SIZE, CHUNK_HEIGHT, ChunkPos, Vec3, BiomeType, World, 
 import { Chunk, ChunkSection, chunkKey, worldToChunkPos, worldToLocal, getNonEmptySections, NEIGHBOR_OFFSETS } from './chunk';
 import { WorldGenerator } from './generator';
 import { isSolidBlock, isTransparentBlock, getBlockHardness, getBlockLuminosity, getBlockDefinition, canHarvestBlock } from './blocks';
+import { tickFurnace } from './furnace';
 
 /** Chunk load priority */
 export enum ChunkPriority {
@@ -107,9 +108,22 @@ export class WorldManager implements World {
     
     // Update entities
     this.updateEntities(deltaTime);
-    
+
+    // Tick loaded furnace block entities (fuel, smelting progress, output)
+    this.updateFurnaces();
+
     // Unload distant chunks
     this.unloadDistantChunks();
+  }
+
+  /** Advance loaded furnaces by one simulation tick */
+  private updateFurnaces(): void {
+    for (const entity of this.blockEntities.values()) {
+      if (entity.type !== BlockType.FURNACE) continue;
+      // Do not smelt in unloaded chunks.
+      if (!this.chunks.has(chunkKey(worldToChunkPos(entity.x, entity.z)))) continue;
+      tickFurnace(entity);
+    }
   }
   
   /** Process chunk load queue */

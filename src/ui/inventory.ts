@@ -1,6 +1,7 @@
 import { ItemStack, BlockType, ItemType, Inventory, CraftingRecipe } from '../types';
 import { getBlockDefinition, BLOCK_DEFINITIONS } from '../world/blocks';
 import { addItem, canAddItems, matchesRecipe as matchesCraftingRecipe } from '../crafting/engine';
+import { getItemIcon } from './itemIcons';
 
 /** Simplified crafting recipe format using arrays */
 export interface SimpleRecipe {
@@ -1263,7 +1264,7 @@ export class InventoryUI {
         container.appendChild(cursor);
       }
       
-      cursor.style.backgroundImage = this.getItemIcon(this.draggedItem.type);
+      cursor.style.backgroundImage = getItemIcon(this.draggedItem.type);
       
       const moveHandler = (e: MouseEvent) => {
         cursor.style.left = `${e.clientX}px`;
@@ -1285,59 +1286,6 @@ export class InventoryUI {
     }
   }
   
-  /** Get item icon CSS */
-  private getItemIcon(type: BlockType | ItemType): string {
-    const colors: Record<number, string> = {
-      [BlockType.AIR]: 'transparent',
-      [BlockType.GRASS]: '#5d9b3b',
-      [BlockType.DIRT]: '#8b6b42',
-      [BlockType.STONE]: '#7a7a7a',
-      [BlockType.COBBLESTONE]: '#6b6b6b',
-      [BlockType.WOOD_PLANKS]: '#c19a6b',
-      [BlockType.WOOD_LOG]: '#8b5a2b',
-      [BlockType.LEAVES]: '#2d6b1e',
-      [BlockType.SAND]: '#e8d8a8',
-      [BlockType.WATER]: '#3a7bd5',
-      [BlockType.BEDROCK]: '#1a1a1a',
-      [BlockType.COAL_ORE]: '#3a3a3a',
-      [BlockType.IRON_ORE]: '#8b6b4a',
-      [BlockType.GOLD_ORE]: '#d4a82a',
-      [BlockType.DIAMOND_ORE]: '#3ac8d4',
-      [BlockType.CRAFTING_TABLE]: '#8b6b42',
-      [BlockType.FURNACE]: '#6b5b4a',
-      [BlockType.CHEST]: '#8b5a2b',
-      [BlockType.TORCH]: '#ffaa00',
-      [BlockType.REDSTONE_ORE]: '#8b2a2a',
-      [BlockType.REDSTONE_BLOCK]: '#ff0000',
-      [BlockType.GLASS]: '#a8d0e8',
-      [BlockType.GLOWSTONE]: '#ffff8a',
-      [BlockType.TNT]: '#d42a2a',
-      [BlockType.OBSIDIAN]: '#1a0a2a',
-      [BlockType.END_STONE]: '#e8d8c8',
-      [BlockType.NETHERRACK]: '#8b3a2a',
-      [BlockType.SOUL_SAND]: '#a87a6a',
-      [BlockType.QUARTZ_BLOCK]: '#f0e0d0',
-      [ItemType.STICK]: '#8b5a2b',
-      [ItemType.COAL]: '#3a3a3a',
-      [ItemType.IRON_INGOT]: '#b8a89a',
-      [ItemType.GOLD_INGOT]: '#e8c83a',
-      [ItemType.DIAMOND]: '#3ac8d4',
-      [ItemType.REDSTONE]: '#ff0000',
-      [ItemType.STRING]: '#aaaaaa',
-    };
-    
-    const color = colors[type] || '#ff00ff';
-    return `linear-gradient(45deg, ${color} 0%, ${this.adjustColor(color, -20)} 100%)`;
-  }
-  
-  private adjustColor(color: string, amount: number): string {
-    const hex = color.replace('#', '');
-    const r = Math.max(0, Math.min(255, parseInt(hex.substr(0, 2), 16) + amount));
-    const g = Math.max(0, Math.min(255, parseInt(hex.substr(2, 2), 16) + amount));
-    const b = Math.max(0, Math.min(255, parseInt(hex.substr(4, 2), 16) + amount));
-    return `#${r.toString(16).padStart(2, '0')}${g.toString(16).padStart(2, '0')}${b.toString(16).padStart(2, '0')}`;
-  }
-  
   /** Update UI */
   update(): void {
     const craftingGrid = this.container.querySelector('#crafting-grid');
@@ -1351,7 +1299,7 @@ export class InventoryUI {
         const count = slot.querySelector('.slot-count') as HTMLElement;
         
         if (item) {
-          icon.style.backgroundImage = this.getItemIcon(item.type);
+          icon.style.backgroundImage = getItemIcon(item.type);
           count.textContent = item.count > 1 ? item.count.toString() : '';
         } else {
           icon.style.backgroundImage = '';
@@ -1366,7 +1314,7 @@ export class InventoryUI {
       const count = resultSlot.querySelector('.result-count') as HTMLElement;
       
       if (this.craftingResult) {
-        icon.style.backgroundImage = this.getItemIcon(this.craftingResult.type);
+        icon.style.backgroundImage = getItemIcon(this.craftingResult.type);
         count.textContent = this.craftingResult.count > 1 ? this.craftingResult.count.toString() : '';
         const resultSlotEl = resultSlot as HTMLElement;
         resultSlotEl.style.borderColor = '#0f0';
@@ -1394,7 +1342,7 @@ export class InventoryUI {
       const count = slot.querySelector('.slot-count') as HTMLElement;
       
       if (item) {
-        icon.style.backgroundImage = this.getItemIcon(item.type);
+        icon.style.backgroundImage = getItemIcon(item.type);
         count.textContent = item.count > 1 ? item.count.toString() : '';
       } else {
         icon.style.backgroundImage = '';

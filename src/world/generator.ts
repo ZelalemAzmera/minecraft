@@ -405,7 +405,6 @@ export class WorldGenerator {
   private humidityNoise: Noise2D;
   private caveNoise: Noise2D;
   private caveNoise3D: Noise2D;
-  private oreNoise: Map<BlockType, Noise2D>;
   private treeNoise: Noise2D;
   private structureNoise: Noise2D;
   
@@ -421,16 +420,7 @@ export class WorldGenerator {
     this.caveNoise3D = new Noise2D(seed + 8);
     this.treeNoise = new Noise2D(seed + 9);
     this.structureNoise = new Noise2D(seed + 10);
-    
-    // Ore-specific noise
-    this.oreNoise = new Map();
-    const ores = [
-      BlockType.COAL_ORE, BlockType.IRON_ORE, BlockType.GOLD_ORE,
-      BlockType.DIAMOND_ORE, BlockType.REDSTONE_ORE, BlockType.QUARTZ_ORE,
-    ];
-    for (let i = 0; i < ores.length; i++) {
-      this.oreNoise.set(ores[i], new Noise2D(seed + 20 + i));
-    }
+
   }
   
   /** Generate a chunk */
@@ -649,16 +639,15 @@ export class WorldGenerator {
     ];
     
     for (const config of oreConfigs) {
-      const noise = this.oreNoise.get(config.type)!;
-      
       for (let x = 0; x < CHUNK_SIZE; x++) {
         for (let z = 0; z < CHUNK_SIZE; z++) {
           for (let y = config.minY; y <= config.maxY; y++) {
             const wx = worldX + x;
             const wz = worldZ + z;
             
-            const n = noise.noise3D(wx * 0.1, y * 0.1, wz * 0.1);
-            if (n > 1 - config.frequency) {
+            // Simplex noise almost never reaches the old 0.99+ thresholds, which
+            // removed iron/diamonds from progression. Use a uniform seeded roll.
+            if (this.blockRoll(wx, y, wz, 0x0e00 + config.type) < config.frequency) {
               const current = chunk.getBlock(x, y, z);
               if (config.targetBlocks.includes(current)) {
                 // Generate vein
@@ -691,6 +680,18 @@ export class WorldGenerator {
     }
   }
   
+  /** Deterministic uniform [0,1) roll for one world block. */
+  private blockRoll(wx: number, y: number, wz: number, salt: number): number {
+    let h = (this.seed ^ salt) >>> 0;
+    h = Math.imul(h ^ (wx | 0), 0x27d4eb2d) >>> 0;
+    h = Math.imul(h ^ (y | 0), 0x9e3779b1) >>> 0;
+    h = Math.imul(h ^ (wz | 0), 0x165667b1) >>> 0;
+    h ^= h >>> 15;
+    h = Math.imul(h, 0x85ebca6b) >>> 0;
+    h ^= h >>> 13;
+    return (h >>> 0) / 0x100000000;
+  }
+
   /** Deterministic uniform [0,1) roll for one world column. */
   private columnRoll(wx: number, wz: number, salt: number): number {
     let h = (this.seed ^ salt) >>> 0;

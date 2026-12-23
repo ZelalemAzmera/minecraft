@@ -8,6 +8,7 @@ import { shouldPauseOnPointerUnlock, shouldIgnoreEscapeAfterUnlock } from './ui/
 import { InventoryUI } from './ui/inventory';
 import { createBlockEntityUI, BlockEntityUI } from './ui/blockEntityUI';
 import { TradingUI } from './ui/tradingUI';
+import { EnchantingUI } from './ui/enchantingUI';
 import { redstoneSim } from './redstone';
 import { updateMobs } from './mobs';
 import { PlayerState, GameMode, BlockType, Vec3, ItemStack, FaceDirection, ChunkPos, Entity } from './types';
@@ -711,9 +712,15 @@ private blockEntityOpen: boolean = false;
     this.requestPointerLock();
   }
 
-  /** Open block entity UI (chest, furnace, crafting table) */
+  /** Open block entity UI (chest, furnace, crafting table, enchanting table) */
   private openBlockEntityUI(blockType: BlockType, x: number, y: number, z: number): void {
     if (this.blockEntityOpen) return;
+    
+    // Enchanting table has a special UI
+    if (blockType === BlockType.ENCHANTING_TABLE) {
+      this.openEnchantingUI(x, y, z);
+      return;
+    }
     
     const blockEntity = this.world.getBlockEntity(x, y, z);
     if (!blockEntity) return;
@@ -750,6 +757,23 @@ private blockEntityOpen: boolean = false;
       this.requestPointerLock();
     });
     this.blockEntityUI.setOnChange(() => {
+      this.updateHUD();
+    });
+    this.exitPointerLockIntentionally();
+  }
+  
+  /** Open enchanting table UI */
+  private openEnchantingUI(x: number, y: number, z: number): void {
+    this.player.clearTransientInput();
+    this.blockEntityOpen = true;
+    const playerState = this.player.getState();
+    const enchantingUI = new EnchantingUI(playerState.inventory, this.world, x, y, z, playerState.level);
+    enchantingUI.setOnClose(() => {
+      this.blockEntityOpen = false;
+      this.canvas.focus({ preventScroll: true });
+      this.requestPointerLock();
+    });
+    enchantingUI.setOnChange(() => {
       this.updateHUD();
     });
     this.exitPointerLockIntentionally();

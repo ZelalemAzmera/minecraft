@@ -98,6 +98,7 @@ export enum BlockType {
   PURPUR_BLOCK = 94,
   END_STONE_BRICKS = 95,
   RED_SAND = 96,
+  LAVA = 97,
 }
 
 /** Block properties */

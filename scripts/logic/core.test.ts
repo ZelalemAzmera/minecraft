@@ -1,12 +1,14 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { BlockType, ItemType, BlockEntity } from '../../src/types/index.ts';
+import { BlockType, ItemType, EntityType, BlockEntity } from '../../src/types/index.ts';
 import { Chunk } from '../../src/world/chunk.ts';
 import { WorldGenerator } from '../../src/world/generator.ts';
 import { WorldManager } from '../../src/world/world.ts';
 import { FURNACE_COOK_TIME, getFuelBurnTime, tickFurnace } from '../../src/world/furnace.ts';
 import { FALLBACK_ICON_COLOR, getItemIcon, getItemIconColor } from '../../src/ui/itemIcons.ts';
 import { shouldIgnoreEscapeAfterUnlock, shouldPauseOnPointerUnlock } from '../../src/ui/pausePolicy.ts';
+import { applyFood, canEat, getFoodValue, isFood } from '../../src/food.ts';
+import { findAttackTarget, getAttackDamage, getEntityAABB, getMobDrops, rayAABB } from '../../src/entities/combat.ts';
 import { addItem, canAddItems, consumeIngredients, findMatchingRecipe } from '../../src/crafting/engine.ts';
 
 test('chunk serialization round-trips multiple blocks and sections', () => {
@@ -211,6 +213,61 @@ test('furnace requires fuel and accepts wooden plank fuel', () => {
   assert.equal(getFuelBurnTime(BlockType.WOOD_PLANKS), 300);
   assert.equal(getFuelBurnTime(ItemType.COAL), 1600);
   assert.equal(getFuelBurnTime(BlockType.STONE), 0);
+});
+
+test('food values restore hunger and saturation only when hungry', () => {
+  const beef = getFoodValue(ItemType.COOKED_BEEF)!;
+  assert.ok(beef && beef.hunger === 8);
+  assert.equal(isFood(ItemType.STICK), false);
+  assert.equal(isFood(ItemType.ROTTEN_FLESH), true);
+  assert.equal(canEat(20, 20, ItemType.COOKED_BEEF), false);
+  assert.equal(canEat(10, 20, ItemType.COOKED_BEEF), true);
+  assert.equal(canEat(10, 20, ItemType.STICK), false);
+  const fed = applyFood(10, 0, 20, beef);
+  assert.deepEqual(fed, { hunger: 18, saturation: 12.8 });
+  const capped = applyFood(19, 1, 20, beef);
+  assert.equal(capped.hunger, 20);
+  assert.equal(capped.saturation, 13.8);
+});
+
+test('melee damage scales with weapon tier and entity raycast picks the aimed mob', () => {
+  assert.equal(getAttackDamage(null), 1);
+  assert.equal(getAttackDamage({ type: ItemType.WOODEN_PICKAXE, count: 1 }), 2);
+  assert.equal(getAttackDamage({ type: ItemType.IRON_PICKAXE, count: 1 }), 4);
+  assert.equal(getAttackDamage({ type: ItemType.IRON_SWORD, count: 1 }), 6);
+  assert.equal(getAttackDamage({ type: ItemType.DIAMOND_AXE, count: 1 }), 6);
+
+  const zombie = {
+    id: 7, type: EntityType.ZOMBIE,
+    position: { x: 0.5, y: 64, z: -2.5 }, velocity: { x: 0, y: 0, z: 0 }, rotation: { x: 0, y: 0, z: 0 },
+    health: 20, maxHealth: 20, onGround: true, age: 0, data: {},
+  };
+  const origin = { x: 0.5, y: 65.6, z: 0.5 };
+  const forward = { x: 0, y: 0, z: -1 };
+  const hit = findAttackTarget([zombie], origin, forward, 5);
+  assert.ok(hit && hit.entity.id === 7);
+  assert.equal(findAttackTarget([zombie], origin, { x: 0, y: 0, z: 1 }, 5), null);
+  assert.equal(findAttackTarget([zombie], origin, forward, 1.5), null, 'out of reach');
+  assert.equal(findAttackTarget([zombie], origin, forward, 5, 7), null, 'self excluded');
+  const box = getEntityAABB(zombie)!;
+  assert.ok(rayAABB(origin, { x: 0, y: 1, z: 0 }, 5, box) === null, 'ray pointing up misses');
+
+  const cowDrops = getMobDrops(EntityType.COW).map(d => d.type);
+  assert.ok(cowDrops.includes(ItemType.RAW_BEEF));
+  assert.ok(cowDrops.includes(ItemType.LEATHER));
+  assert.equal(getMobDrops(EntityType.CREEPER)[0]?.type, ItemType.GUNPOWDER);
+});
+
+test('furnace cooks raw meat into cooked food', () => {
+  const furnace: BlockEntity = {
+    type: BlockType.FURNACE, x: 0, y: 0, z: 0,
+    data: { inventory: [{ type: ItemType.RAW_BEEF, count: 2 }, { type: ItemType.COAL, count: 1 }, null] },
+  };
+  for (let i = 0; i < FURNACE_COOK_TIME + 5; i++) tickFurnace(furnace);
+  const inv = furnace.data.inventory as Array<{ type: number; count: number } | null>;
+  assert.equal(inv[2]?.type, ItemType.COOKED_BEEF);
+  assert.equal(inv[2]?.count, 1);
+  assert.equal(inv[0]?.count, 1);
 });
 
 test('pointer-lock loss pauses only when it was unexpected gameplay lock', () => {

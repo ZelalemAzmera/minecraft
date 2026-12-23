@@ -1,13 +1,16 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { runSurvivalScenario } from './survival-scenario.mjs';
+import { runCombatScenario } from './combat-food-scenario.mjs';
+import { runSaveScenario } from './save-scenario.mjs';
 
 const CDP_HTTP = 'http://localhost:9222';
 // The prefilled hotbar loadout exists only for the regression suite; survival
-// must always start from the normal empty-inventory URL.
+// must always start from the normal empty-inventory URL. `fresh=1` makes every
+// scenario start from a clean world instead of auto-loading a stored save.
 const GAME_URL = process.env.GAME_URL || (process.env.SCENARIO === 'survival'
-  ? 'http://localhost:3011/?seed=4459656'
-  : 'http://localhost:3011/?seed=4459656&loadout=test');
+  ? 'http://localhost:3011/?seed=4459656&fresh=1'
+  : 'http://localhost:3011/?seed=4459656&loadout=test&fresh=1');
 const OUT = process.env.PLAYTEST_OUT || 'C:/Users/zelal/AppData/Local/Temp/opencode/minecraft-playtest';
 fs.mkdirSync(OUT, { recursive: true });
 const sleep = ms => new Promise(r => setTimeout(r, ms));
@@ -184,6 +187,12 @@ try {
   await cdp('Emulation.setDeviceMetricsOverride', { width: 1280, height: 720, deviceScaleFactor: 1, mobile: false });
   if (process.env.SCENARIO === 'survival') {
     await runSurvivalScenario({ report, cdp, evaluate, screenshot, sendKey, tapKey, click,
+      clickElement, waitForValue, waitReady, lookAt, aim, mouse, sleep, GAME_URL });
+  } else if (process.env.SCENARIO === 'combat') {
+    await runCombatScenario({ report, cdp, evaluate, screenshot, sendKey, tapKey, click,
+      clickElement, waitForValue, waitReady, lookAt, aim, mouse, sleep, GAME_URL });
+  } else if (process.env.SCENARIO === 'save') {
+    await runSaveScenario({ report, cdp, evaluate, screenshot, sendKey, tapKey, click,
       clickElement, waitForValue, waitReady, lookAt, aim, mouse, sleep, GAME_URL });
   } else {
   await cdp('Page.navigate', { url: GAME_URL });

@@ -1,6 +1,7 @@
 import { BlockType, CHUNK_SIZE, CHUNK_HEIGHT, ChunkPos, BiomeType, Vec3 } from '../types';
 import { Chunk, ChunkSection, SECTION_SIZE, chunkKey, worldToLocal } from './chunk';
 import { isSolidBlock, getBlockDefinition } from './blocks';
+import { VillageSite, buildVillageLayout, groupLayoutByColumn, VILLAGE_RADIUS, VILLAGE_FLATTEN_MARGIN } from './village';
 
 /** Fast pseudo-random number generator */
 export class Random {
@@ -407,6 +408,7 @@ export class WorldGenerator {
   private caveNoise3D: Noise2D;
   private treeNoise: Noise2D;
   private structureNoise: Noise2D;
+  private villageNoise: Noise2D;
   
   constructor(seed: number = Date.now()) {
     this.seed = seed;
@@ -420,6 +422,7 @@ export class WorldGenerator {
     this.caveNoise3D = new Noise2D(seed + 8);
     this.treeNoise = new Noise2D(seed + 9);
     this.structureNoise = new Noise2D(seed + 10);
+    this.villageNoise = new Noise2D(seed + 11);
 
   }
   
@@ -458,6 +461,9 @@ export class WorldGenerator {
     
     // Generate structures (trees, etc.)
     this.generateStructures(chunk);
+
+    // Generate villages (if in a suitable biome).
+    this.generateVillages(chunk);
     
     chunk.suspendHeightMapUpdates = false;
     chunk.rebuildHeightMap();
@@ -736,6 +742,74 @@ export class WorldGenerator {
           if (flowerRand > 1 - biomeData.flowerFrequency) {
             // Would place flower (tall grass, poppy, etc.)
           }
+        }
+      }
+    }
+  }
+  
+  /** Generate villages in suitable biomes (plains, savanna, desert, taiga). */
+  private generateVillages(chunk: Chunk): void {
+    const biome = chunk.getBiome(0, 0);
+    // Only generate villages in flat-ish land biomes.
+    const villageBiomes = new Set([
+      0, // PLAINS
+      2, // TAIGA
+      4, // DESERT
+      5, // SAVANNA
+    ]);
+    if (!villageBiomes.has(biome)) return;
+    
+    const worldX = chunk.position.x * CHUNK_SIZE;
+    const worldZ = chunk.position.z * CHUNK_SIZE;
+    
+    // Deterministic village placement: one village per ~10 chunks.
+    const cellX = Math.floor(worldX / (CHUNK_SIZE * 10));
+    const cellZ = Math.floor(worldZ / (CHUNK_SIZE * 10));
+    const villageCenterX = cellX * CHUNK_SIZE * 10 + Math.floor(this.villageNoise.noise2D(cellX * 100, cellZ * 100) * CHUNK_SIZE * 8);
+    const villageCenterZ = cellZ * CHUNK_SIZE * 10 + Math.floor(this.villageNoise.noise2D(cellX * 100 + 500, cellZ * 100 + 500) * CHUNK_SIZE * 8);
+    
+    const chunkMinX = worldX;
+    const chunkMaxX = worldX + CHUNK_SIZE - 1;
+    const chunkMinZ = worldZ;
+    const chunkMaxZ = worldZ + CHUNK_SIZE - 1;
+    
+    // Only stamp the village if its centre is within this chunk's bounds.
+    if (villageCenterX < chunkMinX || villageCenterX > chunkMaxX ||
+        villageCenterZ < chunkMinZ || villageCenterZ > chunkMaxZ) {
+      return;
+    }
+    
+    // Sample ground level at the village centre.
+    const groundY = chunk.getHeight(villageCenterX - worldX, villageCenterZ - worldZ);
+    if (groundY < 50 || groundY > 150) return; // Too high or too low.
+    
+    const site = { x: villageCenterX, z: villageCenterZ, groundY };
+    const layout = buildVillageLayout(site);
+    const columns = groupLayoutByColumn(layout);
+    
+    const margin = VILLAGE_FLATTEN_MARGIN;
+    for (const [colKey, blocks] of columns) {
+      const [wxStr, wzStr] = colKey.split(',').map(Number);
+      const localX = wxStr - worldX;
+      const localZ = wzStr - worldZ;
+      if (localX < -margin || localX >= CHUNK_SIZE + margin ||
+          localZ < -margin || localZ >= CHUNK_SIZE + margin) continue;
+      
+      // Flatten column to the site's groundY before stamping structures.
+      for (let y = 0; y <= groundY + 10; y++) {
+        const current = chunk.getBlock(localX, y, localZ);
+        if (current !== BlockType.AIR && current !== BlockType.WATER) {
+          chunk.setBlock(localX, y, localZ, BlockType.AIR);
+        }
+      }
+      
+      // Stamp each block in the column, sorted bottom-to-top.
+      blocks.sort((a, b) => a.y - b.y);
+      for (const block of blocks) {
+        const lx = block.x - worldX;
+        const lz = block.z - worldZ;
+        if (lx >= 0 && lx < CHUNK_SIZE && lz >= 0 && lz < CHUNK_SIZE && block.y < CHUNK_HEIGHT) {
+          chunk.setBlock(lx, block.y, lz, block.type);
         }
       }
     }

@@ -1,7 +1,12 @@
 import * as THREE from 'three';
-import { Vec3, PlayerState, GameMode, BlockType, ItemType, FaceDirection, ItemStack } from '../types';
+import { Vec3, PlayerState, GameMode, BlockType, ItemType, FaceDirection, ItemStack, Entity, EntityType } from '../types';
 import { WorldManager } from '../world/world';
 import { isSolidBlock, getBlockDefinition } from '../world/blocks';
+import { findAttackTarget, getAttackDamage, rayAABB } from '../entities/combat';
+import { damageMob } from '../mobs';
+import { getFoodValue, canEat, applyFood } from '../food';
+import { SavedPlayerState } from '../world/persistence';
+import { TradingUI } from '../ui/tradingUI';
 
 /** Input state */
 export interface InputState {
@@ -98,6 +103,11 @@ export class PlayerController {
   private breakProgress: number = 0;
   private breakingBlock: { x: number; y: number; z: number } | null = null;
   private lastBreakTime: number = 0;
+  private attackCooldown: number = 0;
+  private hungerExhaustion: number = 0;
+  private regenTimer: number = 0;
+  private starvationTimer: number = 0;
+  private hurtCooldown: number = 0;
   
   // Bobbing
   private bobTimer: number = 0;
@@ -108,10 +118,13 @@ export class PlayerController {
   private onBlockBreak?: (x: number, y: number, z: number, drops: ItemStack[]) => void;
   private onBlockPlace?: (x: number, y: number, z: number, type: BlockType) => void;
   private onBlockInteract?: (x: number, y: number, z: number, type: BlockType) => void;
+  private onVillagerInteract?: (entity: Entity) => void;
   private onInventoryChange?: () => void;
   private onHealthChange?: (health: number) => void;
   private onHungerChange?: (hunger: number) => void;
   private onExperienceChange?: (exp: number, level: number) => void;
+  private onMobKilled?: (type: number, drops: ItemStack[], experience: number) => void;
+  private onAttack?: (damage: number, killed: boolean, type: number) => void;
   
   constructor(
     world: WorldManager,
@@ -365,8 +378,10 @@ export class PlayerController {
   
   /** Update player physics and position */
   update(deltaTime: number): void {
+    this.hurtCooldown = Math.max(0, this.hurtCooldown - deltaTime);
+    if (this.state.health <= 0) return; // dead until respawn
     // Handle sprint toggle
-    if (this.input.sprint && this.state.isGrounded && !this.state.isSneaking) {
+    if (this.input.sprint && this.state.isGrounded && !this.state.isSneaking && this.state.hunger > 6) {
       this.state.isSprinting = true;
     } else if (!this.input.forward || this.state.isSneaking || !this.state.isGrounded) {
       this.state.isSprinting = false;
@@ -392,8 +407,9 @@ export class PlayerController {
     // Update camera position
     this.updateCameraPosition(deltaTime);
     
-    // Handle block breaking/placing
+    // Handle block breaking/placing, attacks, eating
     this.handleInteraction(deltaTime);
+    this.updateVitals(deltaTime);
     
     // Handle hotbar scroll
     if (this.input.scrollUp) {
@@ -679,8 +695,9 @@ export class PlayerController {
     // Handled in calculateBobbing
   }
   
-  /** Handle block breaking and placing */
+  /** Handle block breaking/placing, entity attacks and eating */
   private handleInteraction(deltaTime: number): void {
+    this.attackCooldown = Math.max(0, this.attackCooldown - deltaTime);
     const reach = this.state.gamemode === GameMode.CREATIVE ? this.creativeReach : this.reachDistance;
     const origin = new THREE.Vector3(
       this.state.position.x,
@@ -692,49 +709,130 @@ export class PlayerController {
     
     // Raycast
     const hit = this.world.raycast(origin, direction, reach);
-    
-    if (hit) {
-      // Show highlight
-      // this.renderer.showHighlight({ x: hit.x, y: hit.y, z: hit.z }, hit.face);
-      
+    const blockDistance = hit
+      ? rayAABB(origin, direction, reach, { minX: hit.x, minY: hit.y, minZ: hit.z, maxX: hit.x + 1, maxY: hit.y + 1, maxZ: hit.z + 1 }) ?? Infinity
+      : Infinity;
+    const target = findAttackTarget(this.world.getEntities(), origin, direction, reach);
+    const entityInFront = target && target.distance <= blockDistance + 0.05 ? target : null;
+
+    if (entityInFront && this.input.leftClick) {
+      this.breakingBlock = null;
+      this.breakProgress = 0;
+      if (this.attackCooldown <= 0) {
+        this.attackCooldown = 0.5;
+        this.attackMob(entityInFront.entity, direction);
+      }
+    } else if (hit) {
       // Break block
-      if (this.input.leftClick) {
+      if (this.input.leftClick && !entityInFront) {
         this.handleBlockBreak(hit.x, hit.y, hit.z, deltaTime);
       } else {
         this.breakingBlock = null;
         this.breakProgress = 0;
       }
-      
-      // Place block or interact with block entity
-      if (this.input.rightClick) {
-        // Check if the block being looked at is a block entity (chest, furnace, crafting table)
-        const hitBlock = this.world.getBlock(hit.x, hit.y, hit.z);
-        const isBlockEntity = hitBlock === BlockType.CHEST || 
-                              hitBlock === BlockType.FURNACE || 
-                              hitBlock === BlockType.CRAFTING_TABLE;
-        
-        if (isBlockEntity) {
-          // Call interact callback for block entity
-          this.onBlockInteract?.(hit.x, hit.y, hit.z, hitBlock);
-        } else {
-          // Place block
-          const placePos = this.world.getPlacePosition(origin, direction, reach);
-          if (placePos) {
-            this.handleBlockPlace(placePos.x, placePos.y, placePos.z);
-          }
-        }
-        this.input.rightClick = false; // Consume click
-      }
     } else {
-      // this.renderer.hideHighlight();
       this.breakingBlock = null;
       this.breakProgress = 0;
+    }
+    
+    // Right click: interact with villagers, block entities, eat food, or place a block.
+    if (this.input.rightClick) {
+      let consumed = false;
+      const hitBlock = hit ? this.world.getBlock(hit.x, hit.y, hit.z) : BlockType.AIR;
+      const isBlockEntity = hitBlock === BlockType.CHEST || 
+                            hitBlock === BlockType.FURNACE || 
+                            hitBlock === BlockType.CRAFTING_TABLE ||
+                            hitBlock === BlockType.ENCHANTING_TABLE;
+      const hitEntity = hit ? this.world.getBlockEntity(hit.x, hit.y, hit.z) : null;
+      if (entityInFront && entityInFront.entity.type === EntityType.VILLAGER) {
+        this.onVillagerInteract?.(entityInFront.entity);
+        consumed = true;
+      } else if (hit && isBlockEntity && hitEntity) {
+        this.onBlockInteract?.(hit.x, hit.y, hit.z, hitBlock);
+        consumed = true;
+      } else if (this.tryEatSelected()) {
+        consumed = true;
+      } else if (hit && !entityInFront) {
+        const placePos = this.world.getPlacePosition(origin, direction, reach);
+        if (placePos) this.handleBlockPlace(placePos.x, placePos.y, placePos.z);
+        consumed = true;
+      }
+      this.input.rightClick = false;
     }
     
     // Middle click - pick block
     if (this.input.middleClick && hit) {
       this.pickBlock(hit.x, hit.y, hit.z);
       this.input.middleClick = false;
+    }
+  }
+
+  /** Damage a mob in front of the player and award its drops. */
+  private attackMob(entity: Entity, direction: THREE.Vector3): void {
+    const damage = getAttackDamage(this.getSelectedItem());
+    const horizontal = Math.hypot(direction.x, direction.z) || 1;
+    const knockback = { x: (direction.x / horizontal) * 5.5, y: 0, z: (direction.z / horizontal) * 5.5 };
+    const type = entity.type;
+    const result = damageMob(this.world, entity, damage, knockback);
+    this.hungerExhaustion += 0.1;
+    this.onAttack?.(damage, result.killed, type);
+    if (result.killed) {
+      for (const drop of result.drops) this.addToInventory(drop);
+      if (result.experience > 0) this.addExperience(result.experience);
+      this.onMobKilled?.(type, result.drops, result.experience);
+    }
+  }
+
+  /** Eat the selected food item when hunger is not full. */
+  private tryEatSelected(): boolean {
+    if (this.state.gamemode === GameMode.CREATIVE || this.state.gamemode === GameMode.SPECTATOR) return false;
+    const item = this.getSelectedItem();
+    if (!item) return false;
+    const food = getFoodValue(item.type);
+    if (!food || !canEat(this.state.hunger, this.state.maxHunger, item.type)) return false;
+    const next = applyFood(this.state.hunger, this.state.saturation, this.state.maxHunger, food);
+    this.state.hunger = next.hunger;
+    this.state.saturation = next.saturation;
+    item.count--;
+    if (item.count <= 0) this.state.inventory.slots[this.state.selectedSlot] = null;
+    this.onHungerChange?.(this.state.hunger);
+    this.onInventoryChange?.();
+    return true;
+  }
+
+  /** Passive hunger drain, regeneration and starvation (simulation seconds). */
+  private updateVitals(deltaTime: number): void {
+    if (this.state.gamemode === GameMode.CREATIVE || this.state.gamemode === GameMode.SPECTATOR) return;
+    const moving = Math.hypot(this.state.velocity.x, this.state.velocity.z) > 0.5;
+    const drainRate = moving ? (this.state.isSprinting ? 0.12 : 0.04) : 0.008;
+    this.hungerExhaustion += drainRate * deltaTime;
+    while (this.hungerExhaustion >= 1) {
+      this.hungerExhaustion -= 1;
+      if (this.state.saturation > 0) {
+        this.state.saturation = Math.max(0, this.state.saturation - 1);
+      } else if (this.state.hunger > 0) {
+        this.state.hunger -= 1;
+        this.onHungerChange?.(this.state.hunger);
+      }
+    }
+    if (this.state.hunger >= 18 && this.state.health < this.state.maxHealth) {
+      this.regenTimer += deltaTime;
+      if (this.regenTimer >= 4) {
+        this.regenTimer = 0;
+        this.hungerExhaustion += 0.5;
+        this.heal(1);
+      }
+    } else {
+      this.regenTimer = 0;
+    }
+    if (this.state.hunger <= 0) {
+      this.starvationTimer += deltaTime;
+      if (this.starvationTimer >= 4) {
+        this.starvationTimer = 0;
+        this.damage(1, 'starvation');
+      }
+    } else {
+      this.starvationTimer = 0;
     }
   }
   
@@ -902,13 +1000,31 @@ export class PlayerController {
   /** Damage player */
   damage(amount: number, source?: string): void {
     if (this.state.gamemode === GameMode.CREATIVE || this.state.gamemode === GameMode.SPECTATOR) return;
-    
+    if (this.state.health <= 0) return;
+    const environmental = source === 'starvation' || source === 'void';
+    if (!environmental && this.hurtCooldown > 0) return;
+    if (!environmental) this.hurtCooldown = 0.5;
     this.state.health = Math.max(0, this.state.health - amount);
     this.onHealthChange?.(this.state.health);
-    
-    if (this.state.health <= 0) {
-      this.die();
-    }
+    if (this.state.health <= 0) this.die();
+  }
+
+  /** Respawn at the given world spawn (full health and hunger). */
+  respawn(spawn: Vec3 = this.world.getPlayerPosition()): void {
+    this.state.health = this.state.maxHealth;
+    this.state.hunger = this.state.maxHunger;
+    this.state.saturation = 5;
+    this.state.velocity = { x: 0, y: 0, z: 0 };
+    this.state.position = { x: spawn.x, y: spawn.y, z: spawn.z };
+    this.state.isGrounded = false;
+    this.hurtCooldown = 0;
+    this.regenTimer = 0;
+    this.starvationTimer = 0;
+    this.hungerExhaustion = 0;
+    this.clearAllInput();
+    this.camera.position.set(spawn.x, spawn.y + this.cameraHeight, spawn.z);
+    this.onHealthChange?.(this.state.health);
+    this.onHungerChange?.(this.state.hunger);
   }
   
   /** Heal player */
@@ -931,21 +1047,66 @@ export class PlayerController {
     this.onExperienceChange?.(this.state.experience, this.state.level);
   }
   
-  /** Handle death */
+  /** Handle death: stay dead until the player clicks Respawn. */
   private die(): void {
-    // Drop inventory, respawn, etc.
-    console.log('Player died!');
-    this.state.health = this.state.maxHealth;
-    this.state.hunger = this.state.maxHunger;
-    this.state.position = { x: 0, y: 80, z: 0 };
+    this.state.health = 0;
     this.state.velocity = { x: 0, y: 0, z: 0 };
-    this.onHealthChange?.(this.state.health);
-    this.onHungerChange?.(this.state.hunger);
+    this.breakingBlock = null;
+    this.breakProgress = 0;
+    this.onHealthChange?.(0);
   }
   
   /** Get player state */
   getState(): PlayerState {
     return { ...this.state };
+  }
+
+  /** Snapshot of the player for persistence. */
+  serializeState(): SavedPlayerState {
+    return {
+      position: { ...this.state.position },
+      rotation: { x: this.pitch, y: this.yaw, z: 0 },
+      health: this.state.health,
+      hunger: this.state.hunger,
+      saturation: this.state.saturation,
+      experience: this.state.experience,
+      level: this.state.level,
+      selectedSlot: this.state.selectedSlot,
+      inventory: this.state.inventory.slots.map(slot => slot ? { ...slot } : null),
+    };
+  }
+
+  /** Restore a player snapshot loaded from storage. */
+  applySavedState(saved: SavedPlayerState): void {
+    this.state.position = { ...saved.position };
+    this.state.velocity = { x: 0, y: 0, z: 0 };
+    this.pitch = Math.max(-Math.PI / 2, Math.min(Math.PI / 2, saved.rotation.x));
+    this.yaw = saved.rotation.y;
+    this.state.rotation.x = this.pitch;
+    this.state.rotation.y = this.yaw;
+    this.state.health = Math.max(1, Math.min(this.state.maxHealth, Math.floor(saved.health)));
+    this.state.hunger = Math.max(0, Math.min(this.state.maxHunger, Math.floor(saved.hunger)));
+    this.state.saturation = Math.max(0, Math.min(this.state.hunger, saved.saturation));
+    this.state.experience = Math.max(0, Math.floor(saved.experience));
+    this.state.level = Math.max(0, Math.floor(saved.level));
+    this.state.selectedSlot = Math.max(0, Math.min(8, Math.floor(saved.selectedSlot)));
+    const slots: (ItemStack | null)[] = new Array(this.state.inventory.size).fill(null);
+    for (let i = 0; i < Math.min(slots.length, saved.inventory.length); i++) {
+      const item = saved.inventory[i];
+      slots[i] = item && item.count > 0 ? { ...item } : null;
+    }
+    this.state.inventory.slots = slots;
+    this.state.isGrounded = false;
+    this.hurtCooldown = 0;
+    this.regenTimer = 0;
+    this.starvationTimer = 0;
+    this.hungerExhaustion = 0;
+    this.updateCameraRotation();
+    this.camera.position.set(this.state.position.x, this.state.position.y + this.cameraHeight, this.state.position.z);
+    this.onHealthChange?.(this.state.health);
+    this.onHungerChange?.(this.state.hunger);
+    this.onInventoryChange?.();
+    this.onExperienceChange?.(this.state.experience, this.state.level);
   }
   
   /** Get camera */
@@ -967,6 +1128,11 @@ export class PlayerController {
   setOnBlockInteract(callback: (x: number, y: number, z: number, type: BlockType) => void): void {
     this.onBlockInteract = callback;
   }
+
+  /** Set callback for villager right-click (trading) */
+  setOnVillagerInteract(callback: (entity: Entity) => void): void {
+    this.onVillagerInteract = callback;
+  }
   
   /** Set callback for inventory change */
   setOnInventoryChange(callback: () => void): void {
@@ -986,6 +1152,16 @@ export class PlayerController {
   /** Set callback for experience change */
   setOnExperienceChange(callback: (exp: number, level: number) => void): void {
     this.onExperienceChange = callback;
+  }
+
+  /** Set callback for killing a mob (type, drops, experience). */
+  setOnMobKilled(callback: (type: number, drops: ItemStack[], experience: number) => void): void {
+    this.onMobKilled = callback;
+  }
+
+  /** Set callback for hitting a mob. */
+  setOnAttack(callback: (damage: number, killed: boolean, type: number) => void): void {
+    this.onAttack = callback;
   }
   
   /** Set game mode */

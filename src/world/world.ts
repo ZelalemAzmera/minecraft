@@ -1,8 +1,10 @@
 import { BlockType, CHUNK_SIZE, CHUNK_HEIGHT, ChunkPos, Vec3, BiomeType, World, BlockEntity, Entity, EntityType, ItemStack } from '../types';
-import { Chunk, ChunkSection, chunkKey, worldToChunkPos, worldToLocal, getNonEmptySections, NEIGHBOR_OFFSETS } from './chunk';
+import { Chunk, ChunkSection, chunkIndex, chunkKey, worldToChunkPos, worldToLocal, getNonEmptySections, NEIGHBOR_OFFSETS } from './chunk';
 import { WorldGenerator } from './generator';
 import { isSolidBlock, isTransparentBlock, getBlockHardness, getBlockLuminosity, getBlockDefinition, canHarvestBlock } from './blocks';
 import { tickFurnace } from './furnace';
+import { decodeChunkIndex, decodeEdits, encodeEdits, SavedBlockEntity, WorldSave } from './persistence';
+import { VillageSite, buildVillageLayout, groupLayoutByColumn, VILLAGE_RADIUS, VILLAGE_FLATTEN_MARGIN } from './village';
 
 /** Chunk load priority */
 export enum ChunkPriority {
@@ -65,6 +67,13 @@ export class WorldManager implements World {
   
   // Block entities
   private blockEntities: Map<string, BlockEntity> = new Map();
+
+  // Persistence: player edits per chunk (chunkKey -> local block index -> type)
+  // are re-applied whenever a chunk is generated, so edits survive chunk
+  // unloading, reloads and save/load round trips.
+  private blockEdits: Map<string, Map<number, number>> = new Map();
+  private savedPlayerPosition: Vec3 | null = null;
+  private worldSpawn: Vec3 = { x: 0, y: 64, z: 0 };
   
   // Time/Weather
   private timeOfDay: number = 0;
@@ -84,15 +93,85 @@ export class WorldManager implements World {
   
   /** Initialize world */
   async initialize(): Promise<void> {
-    // Generate spawn chunks
+    // Generate spawn chunks around the world spawn, or around the saved player
+    // position when a save was loaded before initialization.
     const spawnPos = this.generator.getSpawnPosition();
-    this.playerPosition = spawnPos;
-    this.playerChunkPos = worldToChunkPos(Math.floor(spawnPos.x), Math.floor(spawnPos.z));
+    this.worldSpawn = { ...spawnPos };
+    const initialPos = this.savedPlayerPosition ? { ...this.savedPlayerPosition } : spawnPos;
+    this.playerPosition = initialPos;
+    this.playerChunkPos = worldToChunkPos(Math.floor(initialPos.x), Math.floor(initialPos.z));
     
     // Load initial chunks and do not report readiness until generation is complete.
     await this.loadChunksAround(this.playerChunkPos, this.config.renderDistance);
     while (this.loadQueue.length > 0) this.processLoadQueue();
   }
+
+  /** Apply a validated save snapshot before initialize(). */
+  loadSave(save: WorldSave): void {
+    this.blockEdits = decodeEdits(save.edits);
+    this.blockEntities.clear();
+    for (const entity of save.blockEntities) {
+      this.blockEntities.set(`${entity.x},${entity.y},${entity.z}`, {
+        type: entity.type,
+        x: entity.x,
+        y: entity.y,
+        z: entity.z,
+        data: JSON.parse(JSON.stringify(entity.data)) as Record<string, unknown>,
+      });
+    }
+    this.timeOfDay = ((save.timeOfDay % 24000) + 24000) % 24000;
+    this.dayTime = Math.max(0, save.dayTime);
+    this.moonPhase = ((save.moonPhase % 8) + 8) % 8;
+    this.raining = save.raining;
+    this.thundering = save.thundering;
+    this.savedPlayerPosition = save.player ? { ...save.player.position } : null;
+    // Re-apply edits if any chunks were generated before loadSave().
+    for (const [key, chunk] of this.chunks) this.applyEditsToChunk(key, chunk);
+  }
+
+  /** Replay stored player edits onto a freshly generated chunk. */
+  private applyEditsToChunk(key: string, chunk: Chunk): void {
+    const edits = this.blockEdits.get(key);
+    if (!edits || edits.size === 0) return;
+    for (const [index, type] of edits) {
+      const local = decodeChunkIndex(index);
+      chunk.setBlock(local.x, local.y, local.z, type as BlockType);
+    }
+    chunk.persistenceDirty = false;
+  }
+
+  /** Serialize player block edits for storage. */
+  serializeEdits(): Record<string, number[]> {
+    return encodeEdits(this.blockEdits);
+  }
+
+  /** Serialize all block entities (chest/furnace/crafting table data). */
+  serializeBlockEntities(): SavedBlockEntity[] {
+    const result: SavedBlockEntity[] = [];
+    for (const entity of this.blockEntities.values()) {
+      result.push({
+        type: entity.type,
+        x: entity.x,
+        y: entity.y,
+        z: entity.z,
+        data: JSON.parse(JSON.stringify(entity.data)) as Record<string, unknown>,
+      });
+    }
+    return result;
+  }
+
+  getSeed(): number { return this.config.seed; }
+
+  /** Original world spawn (used for respawning even after loading a save). */
+  getSpawnPosition(): Vec3 { return { ...this.worldSpawn }; }
+
+  getBlockEditsCount(): number {
+    let total = 0;
+    for (const edits of this.blockEdits.values()) total += edits.size;
+    return total;
+  }
+
+  getBlockEntityCount(): number { return this.blockEntities.size; }
   
   /** Update world (called each tick) */
   update(deltaTime: number): void {
@@ -143,8 +222,9 @@ export class WorldManager implements World {
         this.loadedChunks.add(key);
         request.callback?.(chunk);
       } else {
-        // Generate chunk
+        // Generate chunk and replay any stored player edits for it.
         const chunk = this.generator.generateChunk(request.position);
+        this.applyEditsToChunk(key, chunk);
         this.chunks.set(key, chunk);
         this.loadedChunks.add(key);
         this.notifyChunkLifecycle(request.position, true);
@@ -229,11 +309,9 @@ export class WorldManager implements World {
     }
   }
   
-  /** Save chunk (placeholder for persistence) */
+  /** Persist edits of an unloading chunk (edits stay in blockEdits for regeneration). */
   private saveChunk(chunk: Chunk): void {
-    // In a real implementation, this would save to IndexedDB or a server
-    const data = chunk.serialize();
-    console.log(`Saving chunk ${chunkKey(chunk.position)} (${data.length} bytes)`);
+    chunk.persistenceDirty = false;
   }
   
   /** Get chunk at position (generates if needed) */
@@ -243,6 +321,7 @@ export class WorldManager implements World {
     
     if (!chunk) {
       chunk = this.generator.generateChunk(pos);
+      this.applyEditsToChunk(key, chunk);
       this.chunks.set(key, chunk);
       this.loadedChunks.add(key);
       this.notifyChunkLifecycle(pos, true);
@@ -285,6 +364,14 @@ export class WorldManager implements World {
     const changed = chunk.setBlock(local.x, local.y, local.z, type);
     
     if (changed) {
+      // Record the player edit so it survives chunk unload and save/load.
+      const key = chunkKey(chunkPos);
+      let edits = this.blockEdits.get(key);
+      if (!edits) {
+        edits = new Map();
+        this.blockEdits.set(key, edits);
+      }
+      edits.set(chunkIndex(local.x, local.y, local.z), type);
       // Keep interactive blocks usable immediately after placement.
       if (type === BlockType.AIR) {
         this.removeBlockEntity(x, y, z);
@@ -294,6 +381,9 @@ export class WorldManager implements World {
           type, x, y, z,
           data: { inventory: new Array(size).fill(null) },
         });
+      } else {
+        // Replacing an interactive block with an ordinary block drops its data.
+        this.removeBlockEntity(x, y, z);
       }
       // Notify callbacks
       for (const callback of this.blockChangeCallbacks) {

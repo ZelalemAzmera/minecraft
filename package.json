@@ -9,7 +9,9 @@
     "preview": "vite preview",
     "test:e2e": "npm run build && node scripts/test-e2e.mjs",
     "test:logic": "node --import tsx --test scripts/logic/*.test.ts",
-    "test:survival": "npm run build && node scripts/test-survival.mjs"
+    "test:survival": "npm run build && node scripts/test-survival.mjs",
+    "test:combat": "npm run build && node scripts/test-combat.mjs",
+    "test:save": "npm run build && node scripts/test-save.mjs"
   },
   "devDependencies": {
     "tsx": "^4.23.16",

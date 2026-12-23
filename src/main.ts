@@ -7,12 +7,15 @@ import { createHUD, updateHUD, updateDebugOverlay, toggleDebugOverlay, addChatMe
 import { shouldPauseOnPointerUnlock, shouldIgnoreEscapeAfterUnlock } from './ui/pausePolicy';
 import { InventoryUI } from './ui/inventory';
 import { createBlockEntityUI, BlockEntityUI } from './ui/blockEntityUI';
+import { TradingUI } from './ui/tradingUI';
 import { redstoneSim } from './redstone';
 import { updateMobs } from './mobs';
-import { PlayerState, GameMode, BlockType, Vec3, ItemStack, FaceDirection, ChunkPos } from './types';
+import { PlayerState, GameMode, BlockType, Vec3, ItemStack, FaceDirection, ChunkPos, Entity } from './types';
+import { parseWorldSave, serializeWorldSave, SAVE_STORAGE_KEY, WorldSave } from './world/persistence';
 
 const SIMULATION_STEP = 1 / 20;
 const MAX_SIMULATION_STEPS = 5;
+const AUTOSAVE_INTERVAL_MS = 15000;
 
 /** Game class - main entry point */
 export class Game {
@@ -50,6 +53,14 @@ private blockEntityOpen: boolean = false;
   private expectedPointerUnlock: boolean = false;
   private expectedPointerUnlockTimer: number | null = null;
   private lastUnlockPauseAt: number = 0;
+  private deathScreenOpen: boolean = false;
+  private spawnPosition: Vec3 = { x: 0, y: 80, z: 0 };
+
+  // Persistence
+  private seed: number = 0;
+  private loadedSave: WorldSave | null = null;
+  private worldReady: boolean = false;
+  private lastAutosaveAt: number = 0;
   
   // Settings
   private settings = {
@@ -165,20 +176,44 @@ private blockEntityOpen: boolean = false;
     (this.scene as any).moonLight = moonLight;
   }
   
-  /** Initialize world */
+  /** Initialize world, auto-loading a stored save unless `?fresh=1` was requested. */
   private initWorld(): void {
-    const seedParam = new URLSearchParams(window.location.search).get('seed');
+    const params = new URLSearchParams(window.location.search);
+    const seedParam = params.get('seed');
+    const fresh = params.get('fresh') === '1';
+    let save: WorldSave | null = null;
+    if (!fresh) {
+      try {
+        save = parseWorldSave(localStorage.getItem(SAVE_STORAGE_KEY));
+      } catch { save = null; }
+    }
+    let seed: number;
+    if (seedParam !== null && Number.isFinite(Number(seedParam))) {
+      seed = Number(seedParam);
+      // An explicit different seed never loads an unrelated save.
+      if (save && save.seed !== seed) save = null;
+    } else if (save) {
+      seed = save.seed;
+    } else {
+      seed = Date.now();
+    }
+    this.seed = seed;
     const config: Partial<WorldConfig> = {
-      seed: seedParam !== null && Number.isFinite(Number(seedParam)) ? Number(seedParam) : Date.now(),
+      seed,
       renderDistance: this.settings.renderDistance,
       simulationDistance: 4,
       generateStructures: true,
     };
     
     this.world = new WorldManager(config);
-    // Initial scenario configuration only; browser tests never mutate time at runtime.
-    const timeParam = Number(new URLSearchParams(window.location.search).get('time'));
-    if (Number.isFinite(timeParam)) this.world.setTimeOfDay(Math.max(0, Math.min(23999, Math.floor(timeParam))));
+    if (save) {
+      this.loadedSave = save;
+      this.world.loadSave(save);
+    } else {
+      // Initial scenario configuration only; browser tests never mutate time at runtime.
+      const timeParam = Number(params.get('time'));
+      if (Number.isFinite(timeParam)) this.world.setTimeOfDay(Math.max(0, Math.min(23999, Math.floor(timeParam))));
+    }
   }
   
   /** Initialize block renderer */
@@ -202,8 +237,14 @@ private blockEntityOpen: boolean = false;
   
   /** Initialize player controller */
   private initPlayer(): void {
-    const testLoadout = new URLSearchParams(window.location.search).get('loadout') === 'test';
-    this.player = new PlayerController(this.world, this.camera, this.renderer, undefined, testLoadout);
+    const params = new URLSearchParams(window.location.search);
+    const testLoadout = params.get('loadout') === 'test';
+    // Initial scenario parameter for the food test: starts hungry, never mutated at runtime.
+    const hungerParam = Number(params.get('hunger'));
+    const initialState = params.has('hunger') && Number.isFinite(hungerParam)
+      ? { hunger: Math.max(0, Math.min(20, Math.floor(hungerParam))), saturation: 0 }
+      : undefined;
+    this.player = new PlayerController(this.world, this.camera, this.renderer, initialState, testLoadout);
     this.player.setSensitivity(this.settings.sensitivity);
     
     // Set up callbacks
@@ -218,6 +259,10 @@ private blockEntityOpen: boolean = false;
     this.player.setOnBlockInteract((x, y, z, type) => {
       this.openBlockEntityUI(type, x, y, z);
     });
+
+    this.player.setOnVillagerInteract((entity) => {
+      this.openTradingUI(entity);
+    });
     
     this.player.setOnInventoryChange(() => {
       this.updateHUD();
@@ -225,7 +270,8 @@ private blockEntityOpen: boolean = false;
     
     this.player.setOnHealthChange((health) => {
       this.updateHUD();
-      if (health <= 0) {
+      if (health <= 0 && !this.deathScreenOpen) {
+        this.deathScreenOpen = true;
         this.onDeath();
       }
     });
@@ -236,6 +282,16 @@ private blockEntityOpen: boolean = false;
     
     this.player.setOnExperienceChange((exp, level) => {
       this.updateHUD();
+    });
+
+    this.player.setOnMobKilled((type, drops, experience) => {
+      const names: Record<number, string> = {
+        1: 'Zombie', 2: 'Skeleton', 3: 'Creeper', 4: 'Spider', 5: 'Enderman',
+        6: 'Cow', 7: 'Pig', 8: 'Sheep', 9: 'Chicken', 28: 'Wither Skeleton', 29: 'Blaze',
+        33: 'Ender Dragon',
+      };
+      const dropped = drops.map(d => `${d.count}x ${d.type}`).join(', ');
+      addChatMessage(this.hudContainer, `Killed ${names[type] ?? 'mob'}${dropped ? ` (+${dropped}, +${experience} XP)` : ''}`, 'system');
     });
   }
   
@@ -347,6 +403,13 @@ private blockEntityOpen: boolean = false;
         this.togglePause();
       }
     });
+
+    // Persist the world when the tab is hidden, reloaded or closed.
+    window.addEventListener('beforeunload', () => { this.saveGame(); });
+    window.addEventListener('pagehide', () => { this.saveGame(); });
+    document.addEventListener('visibilitychange', () => {
+      if (document.visibilityState === 'hidden') this.saveGame();
+    });
   }
   
   /** Start game loop */
@@ -358,9 +421,19 @@ private blockEntityOpen: boolean = false;
       this.clock = new THREE.Clock();
       this.clock.start();
       
-      // Set player position to world spawn position
-      const spawnPos = this.world.getPlayerPosition();
-      this.player.setPosition(spawnPos);
+      // World spawn is always the original generated spawn (used for respawns);
+      // a loaded save restores the player's own position and stats instead.
+      this.spawnPosition = this.world.getSpawnPosition();
+      const savedPlayer = this.loadedSave?.player ?? null;
+      if (savedPlayer) {
+        this.player.applySavedState(savedPlayer);
+      } else {
+        this.player.setPosition(this.world.getPlayerPosition());
+      }
+      this.world.setPlayerPosition(this.player.getState().position);
+      this.worldReady = true;
+      this.lastAutosaveAt = performance.now();
+      this.updateHUD();
       
       // Force first frame to have small deltaTime
       this.clock.getDelta(); // Reset deltaTime
@@ -399,6 +472,12 @@ private blockEntityOpen: boolean = false;
       }
     } else {
       this.simulationAccumulator = 0;
+    }
+
+    // Autosave while playing (pausing and unloading also save explicitly).
+    if (this.worldReady && !this.isPaused && performance.now() - this.lastAutosaveAt >= AUTOSAVE_INTERVAL_MS) {
+      this.lastAutosaveAt = performance.now();
+      this.saveGame();
     }
     
     // Keep an open block-entity UI (e.g. furnace progress) live between ticks.
@@ -444,7 +523,7 @@ private blockEntityOpen: boolean = false;
     if (playerActive) {
       updateMobs(this.world, {
         getPlayerPosition: () => this.player.getState().position,
-        damagePlayer: (amount: number) => this.player.damage(amount),
+        damagePlayer: (amount: number, source?: number) => this.player.damage(amount, source !== undefined ? `mob:${source}` : undefined),
       }, deltaTime);
     }
     this.mobRenderer.update(this.world.getEntities());
@@ -551,6 +630,7 @@ private blockEntityOpen: boolean = false;
     this.player.clearAllInput();
     
     if (this.isPaused) {
+      this.saveGame();
       showPauseMenu(this.hudContainer, {
         onResume: () => this.togglePause(),
         onQuit: () => this.quitToTitle(),
@@ -687,14 +767,35 @@ private blockEntityOpen: boolean = false;
     this.requestPointerLock();
   }
   
+  /** Open villager trading UI */
+  private openTradingUI(entity: Entity): void {
+    if (this.blockEntityOpen || this.inventoryOpen || this.deathScreenOpen) return;
+    this.player.clearTransientInput();
+    this.blockEntityOpen = true; // reuse the same lock-out flag
+    const tradingUI = new TradingUI(entity, this.player.getState().inventory);
+    tradingUI.setOnClose(() => {
+      this.blockEntityOpen = false;
+      this.canvas.focus({ preventScroll: true });
+      this.requestPointerLock();
+    });
+    tradingUI.setOnChange(() => {
+      this.updateHUD();
+    });
+    tradingUI.setOnTrade((output, xp) => {
+      this.player.addExperience(xp);
+    });
+    this.exitPointerLockIntentionally();
+  }
+  
   /** Handle player death */
   private onDeath(): void {
+    this.player.clearAllInput();
+    this.exitPointerLockIntentionally();
     showDeathScreen(this.hudContainer, () => {
-      // Respawn
-      this.player.getState().health = 20;
-      this.player.getState().hunger = 20;
-      this.player.getState().position = { x: 0, y: 80, z: 0 };
-      this.player.getState().velocity = { x: 0, y: 0, z: 0 };
+      this.deathScreenOpen = false;
+      this.player.respawn(this.spawnPosition);
+      this.canvas.focus({ preventScroll: true });
+      this.requestPointerLock();
       this.updateHUD();
     });
   }
@@ -708,10 +809,39 @@ private blockEntityOpen: boolean = false;
     }
   }
   
-  /** Quit to title screen */
+  /** Persist the world and player to localStorage. Returns true on success. */
+  saveGame(): boolean {
+    if (!this.worldReady) return false;
+    try {
+      const json = serializeWorldSave({
+        seed: this.seed,
+        savedAt: Date.now(),
+        timeOfDay: this.world.getTimeOfDay(),
+        dayTime: this.world.getDayTime(),
+        moonPhase: this.world.getMoonPhase(),
+        raining: this.world.isRaining(),
+        thundering: this.world.isThundering(),
+        edits: this.world.serializeEdits(),
+        blockEntities: this.world.serializeBlockEntities(),
+        player: this.player.serializeState(),
+      });
+      localStorage.setItem(SAVE_STORAGE_KEY, json);
+      return true;
+    } catch (err) {
+      console.warn('Failed to save world:', err);
+      return false;
+    }
+  }
+
+  /** Save the world and quit to the title screen (reloads into the saved world). */
   private quitToTitle(): void {
+    this.saveGame();
+    const url = new URL(window.location.href);
+    // Drop scenario-only parameters so the reload auto-loads the save.
+    for (const key of ['fresh', 'loadout', 'time', 'hunger']) url.searchParams.delete(key);
+    if (!url.searchParams.has('seed')) url.searchParams.set('seed', String(this.seed));
     this.stop();
-    location.reload();
+    window.location.href = url.toString();
   }
   
   /** Handle window resize */

@@ -523,6 +523,7 @@ export function showDeathScreen(container: HTMLElement, respawnCallback: () => v
     align-items: center;
     justify-content: center;
     z-index: 1000;
+    pointer-events: auto;
     font-family: 'Minecraft', monospace;
   `;
   

@@ -11,6 +11,13 @@ const SMELTING_RECIPES: Record<number, number> = {
   [BlockType.SAND]: BlockType.GLASS,
   [BlockType.COBBLESTONE]: BlockType.STONE,
   [BlockType.WOOD_LOG]: ItemType.CHARCOAL,
+  [ItemType.RAW_BEEF]: ItemType.COOKED_BEEF,
+  [ItemType.RAW_PORKCHOP]: ItemType.COOKED_PORKCHOP,
+  [ItemType.RAW_CHICKEN]: ItemType.COOKED_CHICKEN,
+  [ItemType.RAW_MUTTON]: ItemType.COOKED_MUTTON,
+  [ItemType.RAW_RABBIT]: ItemType.COOKED_RABBIT,
+  [ItemType.RAW_COD]: ItemType.COOKED_COD,
+  [ItemType.RAW_SALMON]: ItemType.COOKED_SALMON,
 };
 
 /** Burn times (ticks) for non-block fuel items. */

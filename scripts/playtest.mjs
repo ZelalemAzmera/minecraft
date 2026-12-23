@@ -412,6 +412,129 @@ try {
   const inventoryClosed = await evaluate('!game.inventoryOpen && !document.getElementById("inventory-overlay")');
   report.steps.push({ name: 'inventory-close', data: { closed: inventoryClosed, passed: inventoryClosed } });
 
+  // Pause menu: first Esc opens a clickable menu, world freezes, settings
+  // controls work through real clicks/keys, and buttons resume the game.
+  const pauseTimeBefore = await evaluate('game.world.getTimeOfDay()');
+  await tapKey('Escape', 'Escape', 27);
+  await sleep(350);
+  const pauseInfo = await evaluate(`(() => {
+    const menu = document.getElementById('pause-menu');
+    const main = document.getElementById('pause-main');
+    const settings = document.getElementById('pause-settings');
+    return {
+      paused: game.isPaused,
+      menu: !!menu,
+      pointerEvents: menu ? getComputedStyle(menu).pointerEvents : null,
+      mainVisible: !!main && getComputedStyle(main).display !== 'none',
+      settingsVisible: !!settings && getComputedStyle(settings).display !== 'none',
+      time: game.world.getTimeOfDay(),
+    };
+  })()`);
+  await sleep(700);
+  const pausedTimeAfter = await evaluate('game.world.getTimeOfDay()');
+  report.steps.push({ name: 'pause-escape', data: { ...pauseInfo, pausedTimeAfter, passed: pauseInfo.paused && pauseInfo.menu && pauseInfo.pointerEvents === 'auto' && pauseInfo.mainVisible && !pauseInfo.settingsVisible && pauseInfo.time === pausedTimeAfter } });
+  report.screenshots.push(await screenshot('06-pause-menu'));
+
+  await clickElement('#settings-btn');
+  await sleep(250);
+  const settingsOpened = await evaluate(`(() => {
+    const main = document.getElementById('pause-main'), settings = document.getElementById('pause-settings');
+    return { mainVisible: getComputedStyle(main).display !== 'none', settingsVisible: getComputedStyle(settings).display !== 'none' };
+  })()`);
+  report.steps.push({ name: 'pause-settings-open', data: { ...settingsOpened, passed: !settingsOpened.mainVisible && settingsOpened.settingsVisible } });
+  report.screenshots.push(await screenshot('07-pause-settings'));
+
+  // FOV slider: real click changes the value and camera immediately; Home +
+  // arrow keys restore 70 exactly so later camera math is unchanged.
+  await clickElement('#setting-fov');
+  await sleep(200);
+  const fovClicked = await evaluate(`({value:Number(document.getElementById('setting-fov').value), fov:game.camera.fov, label:document.getElementById('setting-fov-value').textContent})`);
+  await tapKey('Home', 'Home', 36);
+  await sleep(100);
+  const fovMin = await evaluate(`({value:Number(document.getElementById('setting-fov').value), fov:game.camera.fov})`);
+  for (let i = 0; i < 20; i++) await tapKey('ArrowRight', 'ArrowRight', 39);
+  await sleep(150);
+  const fovRestored = await evaluate(`({value:Number(document.getElementById('setting-fov').value), fov:game.camera.fov, label:document.getElementById('setting-fov-value').textContent})`);
+  report.steps.push({
+    name: 'settings-fov',
+    data: {
+      clicked: fovClicked, min: fovMin, restored: fovRestored,
+      passed: fovClicked.value !== 70 && Math.abs(fovClicked.fov - fovClicked.value) < 0.01 && fovClicked.label === String(fovClicked.value) &&
+        fovMin.value === 50 && fovMin.fov === 50 && fovRestored.value === 70 && fovRestored.fov === 70 && fovRestored.label === '70',
+    },
+  });
+
+  // Mouse sensitivity slider: click changes player sensitivity; restore to 1.0.
+  await clickElement('#setting-sensitivity');
+  await sleep(200);
+  const sensClicked = await evaluate(`({value:Number(document.getElementById('setting-sensitivity').value), sensitivity:game.player.getSensitivity(), label:document.getElementById('setting-sensitivity-value').textContent})`);
+  await tapKey('Home', 'Home', 36);
+  await sleep(100);
+  const sensMin = await evaluate(`({value:Number(document.getElementById('setting-sensitivity').value), sensitivity:game.player.getSensitivity()})`);
+  for (let i = 0; i < 15; i++) await tapKey('ArrowRight', 'ArrowRight', 39);
+  await sleep(150);
+  const sensRestored = await evaluate(`({value:Number(document.getElementById('setting-sensitivity').value), sensitivity:game.player.getSensitivity(), label:document.getElementById('setting-sensitivity-value').textContent})`);
+  report.steps.push({
+    name: 'settings-sensitivity',
+    data: {
+      clicked: sensClicked, min: sensMin, restored: sensRestored,
+      passed: sensClicked.value !== 1 && Math.abs(sensClicked.sensitivity - sensClicked.value) < 0.001 && sensClicked.label === sensClicked.value.toFixed(2) &&
+        sensMin.value === 0.25 && sensMin.sensitivity === 0.25 && sensRestored.value === 1 && sensRestored.sensitivity === 1,
+    },
+  });
+
+  // Render distance slider: changing it updates the world radius live; restore 5.
+  await clickElement('#setting-render-distance');
+  await sleep(150);
+  await tapKey('Home', 'Home', 36);
+  await sleep(150);
+  const rdMin = await evaluate(`({value:Number(document.getElementById('setting-render-distance').value), radius:game.world.getRenderDistance()})`);
+  for (let i = 0; i < 2; i++) await tapKey('ArrowRight', 'ArrowRight', 39);
+  await sleep(150);
+  const rdFour = await evaluate(`({value:Number(document.getElementById('setting-render-distance').value), radius:game.world.getRenderDistance()})`);
+  await tapKey('ArrowRight', 'ArrowRight', 39);
+  await sleep(150);
+  const rdRestored = await evaluate(`({value:Number(document.getElementById('setting-render-distance').value), radius:game.world.getRenderDistance()})`);
+  report.steps.push({
+    name: 'settings-render-distance',
+    data: {
+      min: rdMin, four: rdFour, restored: rdRestored,
+      passed: rdMin.value === 2 && rdMin.radius === 2 && rdFour.value === 4 && rdFour.radius === 4 && rdRestored.value === 5 && rdRestored.radius === 5,
+    },
+  });
+
+  // Esc while a slider is focused returns from settings to the main pause page.
+  await tapKey('Escape', 'Escape', 27);
+  await sleep(250);
+  const settingsEsc = await evaluate(`(() => {
+    const main = document.getElementById('pause-main'), settings = document.getElementById('pause-settings');
+    return { paused: game.isPaused, menu: !!document.getElementById('pause-menu'), mainVisible: getComputedStyle(main).display !== 'none', settingsVisible: getComputedStyle(settings).display !== 'none' };
+  })()`);
+  report.steps.push({ name: 'pause-settings-escape', data: { ...settingsEsc, passed: settingsEsc.paused && settingsEsc.menu && settingsEsc.mainVisible && !settingsEsc.settingsVisible } });
+
+  // Real click on Back to Game resumes the simulation and refocuses the canvas.
+  await clickElement('#resume-btn');
+  await sleep(400);
+  const resumed = await evaluate('({paused:game.isPaused, menu:!!document.getElementById("pause-menu"), active:document.activeElement?.id ?? null, time:game.world.getTimeOfDay()})');
+  await sleep(800);
+  const resumedTime = await evaluate('game.world.getTimeOfDay()');
+  report.steps.push({
+    name: 'pause-resume-click',
+    data: {
+      ...resumed, resumedTime,
+      passed: resumed.paused === false && resumed.menu === false && resumed.active === 'game-canvas' && resumedTime !== resumed.time,
+    },
+  });
+
+  // Esc toggles pause and resume with the keyboard too.
+  await tapKey('Escape', 'Escape', 27);
+  await sleep(300);
+  const escPaused = await evaluate('({paused:game.isPaused, menu:!!document.getElementById("pause-menu")})');
+  await tapKey('Escape', 'Escape', 27);
+  await sleep(300);
+  const escResumed = await evaluate('({paused:game.isPaused, menu:!!document.getElementById("pause-menu"), active:document.activeElement?.id ?? null})');
+  report.steps.push({ name: 'pause-escape-toggle', data: { escPaused, escResumed, passed: escPaused.paused && escPaused.menu && !escResumed.paused && !escResumed.menu && escResumed.active === 'game-canvas' } });
+
   // Night/day are initial scenarios; all later changes come from real simulation ticks.
   await cdp('Page.navigate', { url: `${GAME_URL}&time=13000` });
   await waitReady();
@@ -449,7 +572,7 @@ try {
   report.steps.push({ name: 'day-despawn', data: { spawnedBeforeDawn, ...dayData, passed: spawnedBeforeDawn > 0 && dayData.time >= 23000 && dayData.entities === 0 } });
 
   report.screenshots.push(await screenshot('05-final'));
-  const requiredSteps = ['world-ready','spawn-on-land','canvas-click','mouse-look','walk-forward','place-stone','crafting-table-interaction','crafting-recipe','mine-block','inventory-open','inventory-close','night-mobs','night-lighting','day-despawn'];
+  const requiredSteps = ['world-ready','spawn-on-land','canvas-click','mouse-look','walk-forward','place-stone','crafting-table-interaction','crafting-recipe','mine-block','inventory-open','inventory-close','pause-escape','pause-settings-open','settings-fov','settings-sensitivity','settings-render-distance','pause-settings-escape','pause-resume-click','pause-escape-toggle','night-mobs','night-lighting','day-despawn'];
   report.failures = requiredSteps.filter(name => report.steps.find(s => s.name === name)?.data?.passed !== true);
   report.passed = report.failures.length === 0 && errors.length === 0;
   }

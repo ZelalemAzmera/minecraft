@@ -563,14 +563,31 @@ export function showDeathScreen(container: HTMLElement, respawnCallback: () => v
   });
 }
 
-/** Show pause menu */
-export function showPauseMenu(container: HTMLElement, resumeCallback: () => void, quitCallback: () => void): void {
+export interface PauseMenuSettings {
+  fov: number;
+  sensitivity: number;
+  renderDistance: number;
+  fullscreen: boolean;
+}
+
+export interface PauseMenuCallbacks {
+  onResume: () => void;
+  onQuit: () => void;
+  settings: PauseMenuSettings;
+  onSettingsChange: (patch: Partial<PauseMenuSettings>) => void;
+}
+
+/** Show pause menu with clickable buttons and a working settings panel. */
+export function showPauseMenu(container: HTMLElement, callbacks: PauseMenuCallbacks): void {
+  hidePauseMenu(container);
+  const { settings } = callbacks;
   const overlay = document.createElement('div');
   overlay.id = 'pause-menu';
+  // The HUD root has pointer-events: none so it never blocks gameplay; the
+  // pause overlay must opt back in or its buttons cannot be clicked at all.
   overlay.style.cssText = `
     position: fixed;
-    top: 0;
-    left: 0;
+    inset: 0;
     width: 100%;
     height: 100%;
     background: rgba(0, 0, 0, 0.7);
@@ -580,29 +597,104 @@ export function showPauseMenu(container: HTMLElement, resumeCallback: () => void
     align-items: center;
     justify-content: center;
     z-index: 1000;
+    pointer-events: auto;
     font-family: 'Minecraft', monospace;
   `;
   
   overlay.innerHTML = `
-    <h1 style="font-size: 48px; margin: 0 0 40px; text-shadow: 2px 2px 0 black;">Game Paused</h1>
-    <div style="display: flex; flex-direction: column; gap: 16px; min-width: 200px;">
-      <button id="resume-btn" style="padding: 12px 32px; font-size: 20px; background: #333; border: 2px solid #555; color: white; cursor: pointer; font-family: inherit;">Back to Game</button>
-      <button id="settings-btn" style="padding: 12px 32px; font-size: 20px; background: #333; border: 2px solid #555; color: white; cursor: pointer; font-family: inherit;">Settings...</button>
-      <button id="quit-btn" style="padding: 12px 32px; font-size: 20px; background: #333; border: 2px solid #555; color: white; cursor: pointer; font-family: inherit;">Save and Quit to Title</button>
+    <style>
+      #pause-menu .mc-menu-btn {
+        padding: 12px 32px; font-size: 20px; background: #333; border: 2px solid #555;
+        color: white; cursor: pointer; font-family: inherit; min-width: 220px;
+      }
+      #pause-menu .mc-menu-btn:hover, #pause-menu .mc-menu-btn:focus-visible {
+        background: #4a4a4a; border-color: #9a9a9a; outline: none;
+      }
+      #pause-menu .mc-setting-row {
+        display: flex; align-items: center; justify-content: space-between; gap: 24px;
+        width: 100%; font-size: 16px; color: #ddd;
+      }
+      #pause-menu input[type="range"] {
+        width: 210px; accent-color: #8ab84a; cursor: pointer; pointer-events: auto;
+      }
+    </style>
+    <div id="pause-main" style="display: flex; flex-direction: column; align-items: center;">
+      <h1 style="font-size: 48px; margin: 0 0 40px; text-shadow: 2px 2px 0 black;">Game Paused</h1>
+      <div style="display: flex; flex-direction: column; gap: 16px; min-width: 220px;">
+        <button id="resume-btn" class="mc-menu-btn" type="button">Back to Game</button>
+        <button id="settings-btn" class="mc-menu-btn" type="button">Settings...</button>
+        <button id="quit-btn" class="mc-menu-btn" type="button">Save and Quit to Title</button>
+      </div>
+      <p style="margin-top: 24px; color: #aaa; font-size: 13px;">Press Esc to resume</p>
+    </div>
+    <div id="pause-settings" style="display: none; flex-direction: column; align-items: center; gap: 14px; min-width: 420px; max-width: 90vw;">
+      <h1 style="font-size: 40px; margin: 0 0 14px; text-shadow: 2px 2px 0 black;">Settings</h1>
+      <div class="mc-setting-row">
+        <label for="setting-fov">Field of View: <span id="setting-fov-value">${Math.round(settings.fov)}</span></label>
+        <input id="setting-fov" type="range" min="50" max="110" step="1" value="${Math.round(settings.fov)}">
+      </div>
+      <div class="mc-setting-row">
+        <label for="setting-sensitivity">Mouse Sensitivity: <span id="setting-sensitivity-value">${settings.sensitivity.toFixed(2)}</span></label>
+        <input id="setting-sensitivity" type="range" min="0.25" max="3" step="0.05" value="${settings.sensitivity}">
+      </div>
+      <div class="mc-setting-row">
+        <label for="setting-render-distance">Render Distance: <span id="setting-render-distance-value">${settings.renderDistance}</span> chunks</label>
+        <input id="setting-render-distance" type="range" min="2" max="8" step="1" value="${settings.renderDistance}">
+      </div>
+      <button id="setting-fullscreen" class="mc-menu-btn" type="button" style="margin-top: 10px;">Toggle Fullscreen</button>
+      <button id="settings-back-btn" class="mc-menu-btn" type="button">Done</button>
+      <p style="margin-top: 6px; color: #aaa; font-size: 13px;">WASD move · Space jump · E inventory · Esc pause</p>
     </div>
   `;
   
   container.appendChild(overlay);
   
+  const mainPanel = overlay.querySelector('#pause-main') as HTMLElement;
+  const settingsPanel = overlay.querySelector('#pause-settings') as HTMLElement;
+  const openSettings = () => {
+    mainPanel.style.display = 'none';
+    settingsPanel.style.display = 'flex';
+  };
+  const closeSettings = () => {
+    settingsPanel.style.display = 'none';
+    mainPanel.style.display = 'flex';
+  };
+  
   overlay.querySelector('#resume-btn')!.addEventListener('click', () => {
-    overlay.remove();
-    resumeCallback();
+    callbacks.onResume();
   });
   
+  overlay.querySelector('#settings-btn')!.addEventListener('click', openSettings);
+  overlay.querySelector('#settings-back-btn')!.addEventListener('click', closeSettings);
   overlay.querySelector('#quit-btn')!.addEventListener('click', () => {
-    overlay.remove();
-    quitCallback();
+    callbacks.onQuit();
   });
+  overlay.querySelector('#setting-fullscreen')!.addEventListener('click', () => {
+    callbacks.onSettingsChange({ fullscreen: !document.fullscreenElement });
+  });
+  
+  const bindRange = (id: string, valueId: string, format: (value: number) => string, apply: (value: number) => Partial<PauseMenuSettings>) => {
+    const input = overlay.querySelector(`#${id}`) as HTMLInputElement;
+    const valueLabel = overlay.querySelector(`#${valueId}`) as HTMLElement;
+    input.addEventListener('input', () => {
+      const value = Number(input.value);
+      valueLabel.textContent = format(value);
+      callbacks.onSettingsChange(apply(value));
+    });
+  };
+  bindRange('setting-fov', 'setting-fov-value', value => String(Math.round(value)), value => ({ fov: value }));
+  bindRange('setting-sensitivity', 'setting-sensitivity-value', value => value.toFixed(2), value => ({ sensitivity: value }));
+  bindRange('setting-render-distance', 'setting-render-distance-value', value => String(Math.round(value)), value => ({ renderDistance: value }));
+}
+
+/** If the settings page is open in the pause menu, return to the main page. */
+export function closeSettingsPanel(container: HTMLElement): boolean {
+  const settingsPanel = container.querySelector('#pause-settings') as HTMLElement | null;
+  const mainPanel = container.querySelector('#pause-main') as HTMLElement | null;
+  if (!settingsPanel || settingsPanel.style.display === 'none') return false;
+  settingsPanel.style.display = 'none';
+  if (mainPanel) mainPanel.style.display = 'flex';
+  return true;
 }
 
 /** Hide pause menu */

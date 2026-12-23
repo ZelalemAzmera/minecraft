@@ -87,6 +87,7 @@ export class PlayerController {
   // Camera
   private pitch: number = 0;
   private yaw: number = 0;
+  private sensitivity: number = 1.0;
   private lookDragDistance: number = 0;
   private cameraHeight: number = 1.62; // Eye height
   private cameraWidth: number = 0.6;
@@ -210,7 +211,7 @@ export class PlayerController {
     if (!locked && (document.activeElement !== canvas || (event.buttons & 2) === 0)) return;
     if (!locked) this.lookDragDistance += Math.abs(event.movementX) + Math.abs(event.movementY);
     
-    const sensitivity = 0.002;
+    const sensitivity = 0.002 * this.sensitivity;
     this.yaw -= event.movementX * sensitivity;
     this.pitch -= event.movementY * sensitivity;
     
@@ -328,6 +329,25 @@ export class PlayerController {
     this.lookDragDistance = 0;
     this.breakingBlock = null;
     this.breakProgress = 0;
+  }
+
+  /** Drop every held key/button (used when pausing, where key-up events can be lost). */
+  clearAllInput(): void {
+    const hotbarSlots = this.input.hotbarSlots;
+    Object.assign(this.input, DEFAULT_INPUT);
+    this.input.hotbarSlots = hotbarSlots.fill(false);
+    this.clearTransientInput();
+  }
+
+  /** Mouse-look sensitivity multiplier (1 = default). */
+  setSensitivity(multiplier: number): void {
+    if (Number.isFinite(multiplier)) {
+      this.sensitivity = Math.max(0.1, Math.min(5, multiplier));
+    }
+  }
+
+  getSensitivity(): number {
+    return this.sensitivity;
   }
 
   /** Select hotbar slot */

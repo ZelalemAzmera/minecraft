@@ -3,7 +3,8 @@ import { WorldManager, WorldConfig } from './world/world';
 import { BlockRenderer } from './rendering/renderer';
 import { MobRenderer } from './rendering/entities';
 import { PlayerController } from './player/controller';
-import { createHUD, updateHUD, updateDebugOverlay, toggleDebugOverlay, addChatMessage, showDeathScreen, showPauseMenu, hidePauseMenu } from './ui/hud';
+import { createHUD, updateHUD, updateDebugOverlay, toggleDebugOverlay, addChatMessage, showDeathScreen, showPauseMenu, hidePauseMenu, closeSettingsPanel, PauseMenuSettings } from './ui/hud';
+import { shouldPauseOnPointerUnlock, shouldIgnoreEscapeAfterUnlock } from './ui/pausePolicy';
 import { InventoryUI } from './ui/inventory';
 import { createBlockEntityUI, BlockEntityUI } from './ui/blockEntityUI';
 import { redstoneSim } from './redstone';
@@ -43,6 +44,12 @@ private blockEntityOpen: boolean = false;
   private isPaused: boolean = false;
   private debugMode: boolean = false;
   private inventoryOpen: boolean = false;
+  // Pointer-lock / pause bookkeeping. Browsers consume Escape to release
+  // pointer lock, so losing the lock unexpectedly is treated as pressing Esc.
+  private everHadPointerLock: boolean = false;
+  private expectedPointerUnlock: boolean = false;
+  private expectedPointerUnlockTimer: number | null = null;
+  private lastUnlockPauseAt: number = 0;
   
   // Settings
   private settings = {
@@ -55,6 +62,7 @@ private blockEntityOpen: boolean = false;
   
   constructor(canvas: HTMLCanvasElement) {
     this.canvas = canvas;
+    this.loadStoredSettings();
     
     this.initThreeJS();
     this.initWorld();
@@ -64,6 +72,50 @@ private blockEntityOpen: boolean = false;
     this.initEventListeners();
     
     this.start();
+  }
+
+  /** Load persisted options (FOV, mouse sensitivity, render distance). */
+  private loadStoredSettings(): void {
+    try {
+      const raw = localStorage.getItem('minecraft-replica-settings');
+      if (!raw) return;
+      const stored = JSON.parse(raw) as Partial<PauseMenuSettings>;
+      if (Number.isFinite(stored.fov)) this.settings.fov = Math.max(50, Math.min(110, Math.round(stored.fov!)));
+      if (Number.isFinite(stored.sensitivity)) this.settings.sensitivity = Math.max(0.25, Math.min(3, stored.sensitivity!));
+      if (Number.isFinite(stored.renderDistance)) this.settings.renderDistance = Math.max(2, Math.min(8, Math.round(stored.renderDistance!)));
+    } catch { /* storage unavailable (private mode / embedded) */ }
+  }
+
+  private saveStoredSettings(): void {
+    try {
+      localStorage.setItem('minecraft-replica-settings', JSON.stringify({
+        fov: this.settings.fov,
+        sensitivity: this.settings.sensitivity,
+        renderDistance: this.settings.renderDistance,
+      }));
+    } catch { /* storage unavailable */ }
+  }
+
+  /** Apply changed options immediately and persist them. */
+  private applySettings(patch: Partial<typeof this.settings> & Partial<PauseMenuSettings>): void {
+    if ('fov' in patch && Number.isFinite(patch.fov)) {
+      this.settings.fov = Math.max(50, Math.min(110, Math.round(patch.fov!)));
+      this.camera.fov = this.settings.fov;
+      this.camera.updateProjectionMatrix();
+    }
+    if ('sensitivity' in patch && Number.isFinite(patch.sensitivity)) {
+      this.settings.sensitivity = Math.max(0.25, Math.min(3, patch.sensitivity!));
+      this.player.setSensitivity(this.settings.sensitivity);
+    }
+    if ('renderDistance' in patch && Number.isFinite(patch.renderDistance)) {
+      this.settings.renderDistance = this.world.setRenderDistance(patch.renderDistance!);
+    }
+    if ('fullscreen' in patch && patch.fullscreen !== undefined) {
+      const wantFullscreen = !!patch.fullscreen;
+      const isFullscreen = document.fullscreenElement === this.canvas;
+      if (wantFullscreen !== isFullscreen) this.toggleFullscreen();
+    }
+    this.saveStoredSettings();
   }
   
   /** Initialize Three.js */
@@ -152,6 +204,7 @@ private blockEntityOpen: boolean = false;
   private initPlayer(): void {
     const testLoadout = new URLSearchParams(window.location.search).get('loadout') === 'test';
     this.player = new PlayerController(this.world, this.camera, this.renderer, undefined, testLoadout);
+    this.player.setSensitivity(this.settings.sensitivity);
     
     // Set up callbacks
     this.player.setOnBlockBreak((x, y, z, drops) => {
@@ -207,8 +260,11 @@ private blockEntityOpen: boolean = false;
     
     // Keyboard shortcuts
     document.addEventListener('keydown', (e) => {
-      // Ignore if typing in input
-      if (e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement) return;
+      // Ignore typing in text fields, but keep Escape working while a menu
+      // slider/button has focus.
+      const textEntry = e.target instanceof HTMLTextAreaElement ||
+        (e.target instanceof HTMLInputElement && !['range', 'checkbox', 'radio', 'button'].includes(e.target.type));
+      if (textEntry) return;
       
       switch (e.key) {
         case 'Escape':
@@ -216,6 +272,11 @@ private blockEntityOpen: boolean = false;
             this.closeBlockEntityUI();
           } else if (this.inventoryOpen) {
             this.closeInventory();
+          } else if (this.isPaused && closeSettingsPanel(this.hudContainer)) {
+            // Esc on the settings page returns to the main pause page.
+          } else if (shouldIgnoreEscapeAfterUnlock(performance.now(), this.lastUnlockPauseAt)) {
+            // Same key press that just released pointer lock; the menu was
+            // already opened by the pointer-lock handler.
           } else {
             this.togglePause();
           }
@@ -258,11 +319,32 @@ private blockEntityOpen: boolean = false;
     // Prevent context menu
     this.canvas.addEventListener('contextmenu', (e) => e.preventDefault());
 
-    // Hide the getting-started prompt once the player captures the mouse.
+    // Track pointer lock: the browser consumes the first Escape press to
+    // release the mouse, so an unexpected unlock opens the pause menu.
     document.addEventListener('pointerlockchange', () => {
-      // Once dismissed, the hint stays dismissed even without pointer lock.
-      if (document.pointerLockElement === this.canvas) {
+      const locked = document.pointerLockElement === this.canvas;
+      if (locked) {
+        this.everHadPointerLock = true;
+        this.expectedPointerUnlock = false;
         document.getElementById('play-hint')?.classList.add('hidden');
+        return;
+      }
+      const expected = this.expectedPointerUnlock;
+      this.expectedPointerUnlock = false;
+      if (this.expectedPointerUnlockTimer !== null) {
+        window.clearTimeout(this.expectedPointerUnlockTimer);
+        this.expectedPointerUnlockTimer = null;
+      }
+      if (expected) return;
+      if (shouldPauseOnPointerUnlock({
+        everLocked: this.everHadPointerLock,
+        expected,
+        isPaused: this.isPaused,
+        uiOpen: this.inventoryOpen || this.blockEntityOpen,
+        isRunning: this.isRunning,
+      })) {
+        this.lastUnlockPauseAt = performance.now();
+        this.togglePause();
       }
     });
   }
@@ -466,17 +548,48 @@ private blockEntityOpen: boolean = false;
   /** Toggle pause menu */
   private togglePause(): void {
     this.isPaused = !this.isPaused;
+    this.player.clearAllInput();
     
     if (this.isPaused) {
-      showPauseMenu(this.hudContainer, 
-        () => this.togglePause(), // resume
-        () => this.quitToTitle()  // quit
-      );
-      document.exitPointerLock();
+      showPauseMenu(this.hudContainer, {
+        onResume: () => this.togglePause(),
+        onQuit: () => this.quitToTitle(),
+        settings: {
+          fov: this.settings.fov,
+          sensitivity: this.settings.sensitivity,
+          renderDistance: this.settings.renderDistance,
+          fullscreen: this.settings.fullscreen,
+        },
+        onSettingsChange: (patch) => this.applySettings(patch),
+      });
+      this.exitPointerLockIntentionally();
     } else {
+      this.lastUnlockPauseAt = 0;
       hidePauseMenu(this.hudContainer);
-      try { this.canvas.requestPointerLock()?.catch(() => {}); } catch { /* embedded fallback */ }
+      this.canvas.focus({ preventScroll: true });
+      this.requestPointerLock();
     }
+  }
+
+  /** Ask the browser for pointer lock; embedded browsers may reject it. */
+  private requestPointerLock(): void {
+    try {
+      const request = this.canvas.requestPointerLock();
+      if (request && typeof request.catch === 'function') request.catch(() => {});
+    } catch { /* embedded fallback: right-drag mouse look */ }
+  }
+
+  /** Leave pointer lock because the game itself is opening a UI or pausing. */
+  private exitPointerLockIntentionally(): void {
+    if (document.pointerLockElement !== this.canvas) return;
+    this.expectedPointerUnlock = true;
+    if (this.expectedPointerUnlockTimer !== null) window.clearTimeout(this.expectedPointerUnlockTimer);
+    // Safety net in case no pointerlockchange event is delivered for our request.
+    this.expectedPointerUnlockTimer = window.setTimeout(() => {
+      this.expectedPointerUnlock = false;
+      this.expectedPointerUnlockTimer = null;
+    }, 500);
+    document.exitPointerLock();
   }
   
   /** Toggle inventory */
@@ -501,7 +614,7 @@ private blockEntityOpen: boolean = false;
     this.inventoryUI.setOnChange(() => {
       this.updateHUD();
     });
-    document.exitPointerLock();
+    this.exitPointerLockIntentionally();
   }
   
   /** Close inventory */
@@ -515,7 +628,7 @@ private blockEntityOpen: boolean = false;
     // Return keyboard and right-drag mouse-look focus to the game canvas when
     // the UI closes by keyboard, without requiring an extra click.
     this.canvas.focus({ preventScroll: true });
-    try { this.canvas.requestPointerLock()?.catch(() => {}); } catch { /* embedded fallback */ }
+    this.requestPointerLock();
   }
 
   /** Open block entity UI (chest, furnace, crafting table) */
@@ -554,12 +667,12 @@ private blockEntityOpen: boolean = false;
       this.blockEntityOpen = false;
       this.blockEntityUI = null;
       this.canvas.focus({ preventScroll: true });
-      try { this.canvas.requestPointerLock()?.catch(() => {}); } catch { /* embedded fallback */ }
+      this.requestPointerLock();
     });
     this.blockEntityUI.setOnChange(() => {
       this.updateHUD();
     });
-    document.exitPointerLock();
+    this.exitPointerLockIntentionally();
   }
   
   /** Close block entity UI */
@@ -571,7 +684,7 @@ private blockEntityOpen: boolean = false;
     this.blockEntityOpen = false;
     this.player.clearTransientInput();
     this.canvas.focus({ preventScroll: true });
-    try { this.canvas.requestPointerLock()?.catch(() => {}); } catch { /* embedded fallback */ }
+    this.requestPointerLock();
   }
   
   /** Handle player death */

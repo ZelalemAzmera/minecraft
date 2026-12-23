@@ -6,6 +6,7 @@ import { WorldGenerator } from '../../src/world/generator.ts';
 import { WorldManager } from '../../src/world/world.ts';
 import { FURNACE_COOK_TIME, getFuelBurnTime, tickFurnace } from '../../src/world/furnace.ts';
 import { FALLBACK_ICON_COLOR, getItemIcon, getItemIconColor } from '../../src/ui/itemIcons.ts';
+import { shouldIgnoreEscapeAfterUnlock, shouldPauseOnPointerUnlock } from '../../src/ui/pausePolicy.ts';
 import { addItem, canAddItems, consumeIngredients, findMatchingRecipe } from '../../src/crafting/engine.ts';
 
 test('chunk serialization round-trips multiple blocks and sections', () => {
@@ -210,6 +211,29 @@ test('furnace requires fuel and accepts wooden plank fuel', () => {
   assert.equal(getFuelBurnTime(BlockType.WOOD_PLANKS), 300);
   assert.equal(getFuelBurnTime(ItemType.COAL), 1600);
   assert.equal(getFuelBurnTime(BlockType.STONE), 0);
+});
+
+test('pointer-lock loss pauses only when it was unexpected gameplay lock', () => {
+  const base = { everLocked: true, expected: false, isPaused: false, uiOpen: false, isRunning: true };
+  assert.equal(shouldPauseOnPointerUnlock(base), true, 'Esc releasing pointer lock must pause');
+  assert.equal(shouldPauseOnPointerUnlock({ ...base, expected: true }), false, 'opening inventory must not pause');
+  assert.equal(shouldPauseOnPointerUnlock({ ...base, uiOpen: true }), false, 'UI open must not pause');
+  assert.equal(shouldPauseOnPointerUnlock({ ...base, isPaused: true }), false, 'already paused');
+  assert.equal(shouldPauseOnPointerUnlock({ ...base, everLocked: false }), false, 'never locked (embedded fallback)');
+  assert.equal(shouldPauseOnPointerUnlock({ ...base, isRunning: false }), false, 'stopped game');
+  assert.equal(shouldIgnoreEscapeAfterUnlock(1000, 900), true, 'same key press delivered as keydown');
+  assert.equal(shouldIgnoreEscapeAfterUnlock(2000, 900), false, 'later intentional Escape');
+  assert.equal(shouldIgnoreEscapeAfterUnlock(1000, 0), false, 'manual pause has no debounce');
+});
+
+test('render distance setting is clamped and updated at runtime', () => {
+  const world = new WorldManager({ seed: 4459656, renderDistance: 5 });
+  assert.equal(world.getRenderDistance(), 5);
+  assert.equal(world.setRenderDistance(20), 8);
+  assert.equal(world.getRenderDistance(), 8);
+  assert.equal(world.setRenderDistance(1), 2);
+  assert.equal(world.setRenderDistance(4), 4);
+  assert.equal(world.getRenderDistance(), 4);
 });
 
 test('every block and item has a dedicated icon color and gradient', () => {

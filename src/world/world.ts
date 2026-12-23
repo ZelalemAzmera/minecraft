@@ -189,6 +189,20 @@ export class WorldManager implements World {
     }
   }
 
+  /** Change the render distance at runtime, streaming in chunks for the new radius. */
+  setRenderDistance(radius: number): number {
+    const next = Math.max(2, Math.min(8, Math.round(radius)));
+    if (next === this.config.renderDistance) return next;
+    this.config.renderDistance = next;
+    this.loadChunksAround(this.playerChunkPos, next);
+    // Distant chunks outside the smaller radius are unloaded on the next update.
+    return next;
+  }
+
+  getRenderDistance(): number {
+    return this.config.renderDistance;
+  }
+
   /** Get player spawn position */
   getPlayerPosition(): Vec3 {
     return { ...this.playerPosition };

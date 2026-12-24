@@ -711,6 +711,12 @@ export class WorldManager implements World {
   
   /** Update single entity */
   private updateEntity(entity: Entity, deltaTime: number): void {
+    // Flying entities are moved entirely by their own AI (hover, swoop);
+    // applying gravity/collision here would tunnel them through terrain.
+    if (entity.type === EntityType.ENDER_DRAGON || entity.type === EntityType.GHAST) {
+      entity.age++;
+      return;
+    }
     // Apply gravity
     if (!entity.onGround) {
       entity.velocity.y -= 9.81 * deltaTime * 0.08; // Minecraft gravity

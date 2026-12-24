@@ -451,6 +451,10 @@ private blockEntityOpen: boolean = false;
       const savedPlayer = this.loadedSave?.player ?? null;
       if (savedPlayer) {
         this.player.applySavedState(savedPlayer);
+        if (this.loadedSave) {
+          this.weather.raining = this.loadedSave.raining;
+          this.weather.thundering = this.loadedSave.thundering;
+        }
       } else {
         this.player.setPosition(this.world.getPlayerPosition());
       }
@@ -618,13 +622,16 @@ private blockEntityOpen: boolean = false;
         }
       }
     } else if (inNether) {
-      // Nether -> Overworld uses the 1:8 coordinate ratio.
-      destX = (fx - NETHER_START) * 8;
+      // Nether -> Overworld uses the 1:8 coordinate ratio (matching the offset
+      // applied when travelling into the Nether).
+      destX = (fx - NETHER_START - 2048) * 8;
       destZ = fz * 8;
       destination = 'overworld';
       surfaceY = this.world.getSurfaceY(destX, destZ);
     } else {
-      destX = NETHER_START + Math.floor(fx / 8);
+      // Offset the 1:8 mapping so negative Overworld coordinates still land
+      // inside the Nether band (and round-trip back near home).
+      destX = Math.min(NETHER_START + 2048 + Math.floor(fx / 8), END_START - 512);
       destZ = Math.floor(fz / 8);
       destination = 'nether';
       // Never drop the arrival platform into a lava lake.
@@ -674,8 +681,7 @@ private blockEntityOpen: boolean = false;
     addChatMessage(this.hudContainer,
       destination === 'end' ? 'Entered The End.'
         : destination === 'nether' ? 'Entered the Nether.'
-          : inNether ? 'Returned to the Overworld.'
-            : inEnd ? 'Returned to the Overworld.' : 'Returned to the Overworld.',
+          : 'Returned to the Overworld.',
       'system');
   }
 

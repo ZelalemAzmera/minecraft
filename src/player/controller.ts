@@ -661,10 +661,16 @@ export class PlayerController {
         ? (this.state.velocity.z > 0 ? Math.floor(this.state.position.z + radius + 0.05) : Math.floor(this.state.position.z - radius - 0.05))
         : Math.floor(this.state.position.z);
       const feetY = Math.floor(this.state.position.y);
+      const ownX = Math.floor(this.state.position.x);
+      const ownZ = Math.floor(this.state.position.z);
       const ahead = this.world.getBlock(aheadX, feetY, aheadZ);
+      // Also require headroom in the player's own column, otherwise an
+      // overhang would shove the player inside a solid block.
       if (ahead !== BlockType.AIR && isSolidBlock(ahead) &&
           !isSolidBlock(this.world.getBlock(aheadX, feetY + 1, aheadZ)) &&
-          !isSolidBlock(this.world.getBlock(aheadX, feetY + 2, aheadZ))) {
+          !isSolidBlock(this.world.getBlock(aheadX, feetY + 2, aheadZ)) &&
+          !isSolidBlock(this.world.getBlock(ownX, feetY + 1, ownZ)) &&
+          !isSolidBlock(this.world.getBlock(ownX, feetY + 2, ownZ))) {
         this.state.position.y = feetY + 1;
       }
     }
@@ -822,8 +828,11 @@ export class PlayerController {
         this.ignitePortal(hit.x, hit.y, hit.z, axis);
         consumed = true;
       } else if (selected?.type === ItemType.EYE_OF_ENDER && hit && hitBlock === BlockType.END_PORTAL_FRAME) {
-        // An eye of ender placed on a frame lights the End portal.
+        // An eye of ender placed on a frame lights the End portal and is consumed.
         buildEndPortal(this.world, hit.x, hit.y, hit.z);
+        selected.count--;
+        if (selected.count <= 0) this.state.inventory.slots[this.state.selectedSlot] = null;
+        this.onInventoryChange?.();
         this.onBlockPlace?.(hit.x, hit.y + 1, hit.z, BlockType.END_PORTAL);
         consumed = true;
       } else if (hit && isBlockEntity && hitEntity) {
@@ -1120,7 +1129,9 @@ export class PlayerController {
     this.hurtCooldown = 0;
     this.regenTimer = 0;
     this.starvationTimer = 0;
+    this.voidTimer = 0;
     this.hungerExhaustion = 0;
+    this.fallTracker.reset();
     this.clearAllInput();
     this.camera.position.set(spawn.x, spawn.y + this.cameraHeight, spawn.z);
     this.onHealthChange?.(this.state.health);
@@ -1278,6 +1289,7 @@ export class PlayerController {
   setPosition(position: { x: number; y: number; z: number }): void {
     this.state.position = { ...position };
     this.state.velocity = { x: 0, y: 0, z: 0 };
+    this.fallTracker.reset();
     this.camera.position.set(position.x, position.y + this.cameraHeight, position.z);
   }
   

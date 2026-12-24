@@ -161,7 +161,9 @@ export async function runSurvivalScenario(ctx) {
     const t0 = Date.now();
     let released = false;
     let low = start.y;
-    while (Date.now() - t0 < 45000) {
+    // 28 stone blocks with a wooden pickaxe need ~60s+ of wall time at the
+    // software renderer's simulation rate; keep a generous budget.
+    while (Date.now() - t0 < 90000) {
       const p = await position();
       low = Math.min(low, p.y);
       if (p.y <= targetFeetY) { released = true; break; }

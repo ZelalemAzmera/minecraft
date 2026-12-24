@@ -238,6 +238,8 @@ export function updateMobs(world: WorldManager, hooks: MobHooks, deltaTime: numb
         }
       }
       entity.data.attackTimer = attackTimer;
+      // The dragon integrates its own hover/swoop motion; world physics skips it.
+      entity.velocity.y = 0;
       entity.position.x += entity.velocity.x * deltaTime;
       entity.position.z += entity.velocity.z * deltaTime;
       entity.position.y += (player.y + 6 - entity.position.y) * Math.min(1, 1.5 * deltaTime);

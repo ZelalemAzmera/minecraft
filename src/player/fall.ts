@@ -33,4 +33,11 @@ export class FallTracker {
     this.lastLanded = 0;
     return damage;
   }
+
+  /** Drop any accumulated fall (teleport, respawn, death). */
+  reset(): void {
+    this.distance = 0;
+    this.lastLanded = 0;
+    this.falling = false;
+  }
 }

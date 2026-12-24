@@ -169,11 +169,20 @@ export class WorldManager implements World {
   /** True when the world column belongs to the Nether dimension. */
   isNetherArea(x: number): boolean { return this.generator.isNetherArea(x); }
 
+  /** True when the world column belongs to The End dimension. */
+  isEndArea(x: number): boolean { return this.generator.isEndArea(x); }
+
   /** Surface height of a Nether column (for portal placement). */
   getNetherSurfaceY(x: number, z: number): number { return this.generator.getNetherSurfaceY(x, z); }
 
+  /** End island surface height of a column (-1 = void). */
+  getEndSurfaceY(x: number, z: number): number { return this.generator.getEndSurfaceY(x, z); }
+
   /** Overworld surface height of a column (for portal placement). */
   getSurfaceY(x: number, z: number): number { return this.generator.getSurfaceY(x, z); }
+
+  /** Overworld stronghold room holding the End portal frames. */
+  getStrongholdPosition() { return this.generator.getStrongholdPosition(); }
 
   getBlockEditsCount(): number {
     let total = 0;

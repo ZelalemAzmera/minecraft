@@ -5,6 +5,10 @@ import {
   NETHER_START, NETHER_CEILING, NETHER_LAVA_LEVEL, netherSurfaceHeight,
   fortressForCell, hash2,
 } from './nether';
+import {
+  END_START, END_CENTER_X, END_CENTER_Z, END_ISLAND_RADIUS, END_SURFACE,
+  endSurfaceHeight, endPillarPositions, StrongholdRoom,
+} from './end';
 import { VillageSite, buildVillageLayout, groupLayoutByColumn, VILLAGE_RADIUS, VILLAGE_FLATTEN_MARGIN } from './village';
 
 /** Fast pseudo-random number generator */
@@ -434,7 +438,70 @@ export class WorldGenerator {
   
   /** True when the world column belongs to the Nether dimension. */
   isNetherArea(worldX: number): boolean {
-    return worldX >= NETHER_START;
+    return worldX >= NETHER_START && worldX < END_START;
+  }
+
+  /** True when the world column belongs to The End dimension. */
+  isEndArea(worldX: number): boolean {
+    return worldX >= END_START;
+  }
+
+  /** End island surface height for a world column (-1 = void). */
+  getEndSurfaceY(worldX: number, worldZ: number): number {
+    return endSurfaceHeight(worldX, worldZ);
+  }
+
+  private cachedStronghold: StrongholdRoom | null = null;
+
+  /** Deterministic Overworld stronghold room containing the End portal frames. */
+  getStrongholdPosition(): StrongholdRoom | null {
+    if (this.cachedStronghold) return this.cachedStronghold;
+    for (let r = 36; r <= 96; r += 4) {
+      const angle = hash2(this.seed, r, 71) * Math.PI * 2;
+      const cx = Math.round(Math.cos(angle) * r);
+      const cz = Math.round(Math.sin(angle) * r);
+      const biome = this.getBiome(cx, cz);
+      if (biome === BiomeType.OCEAN || biome === BiomeType.DEEP_OCEAN || biome === BiomeType.RIVER) continue;
+      const biomeData = BIOMES.get(biome);
+      if (!biomeData) continue;
+      const groundY = this.getHeight(cx, cz, biomeData);
+      if (groundY < 63 || groundY > 100) continue;
+      this.cachedStronghold = { cx, cz, groundY };
+      return this.cachedStronghold;
+    }
+    return null;
+  }
+
+  /** Stamp the stronghold portal room when its chunk is generated. */
+  private generateStrongholdRoom(chunk: Chunk): void {
+    const room = this.getStrongholdPosition();
+    if (!room) return;
+    const worldX = chunk.position.x * CHUNK_SIZE;
+    const worldZ = chunk.position.z * CHUNK_SIZE;
+    for (let dx = -5; dx <= 5; dx++) {
+      for (let dz = -5; dz <= 5; dz++) {
+        const wx = room.cx + dx;
+        const wz = room.cz + dz;
+        const lx = wx - worldX;
+        const lz = wz - worldZ;
+        if (lx < 0 || lx >= CHUNK_SIZE || lz < 0 || lz >= CHUNK_SIZE) continue;
+        const inside = Math.abs(dx) <= 4 && Math.abs(dz) <= 4;
+        if (inside) {
+          // Open ruined platform: floor, roof on corner pillars, no walls, so
+          // the portal can be reached from any direction.
+          for (let y = room.groundY + 1; y <= room.groundY + 4; y++) chunk.setBlock(lx, y, lz, BlockType.AIR);
+          chunk.setBlock(lx, room.groundY, lz, BlockType.STONE_BRICKS);
+          chunk.setBlock(lx, room.groundY + 4, lz, BlockType.STONE_BRICKS);
+          if (Math.abs(dx) === 4 && Math.abs(dz) === 4) {
+            for (let y = room.groundY + 1; y <= room.groundY + 3; y++) chunk.setBlock(lx, y, lz, BlockType.STONE_BRICKS);
+          }
+        }
+        // Portal frame row along z through the centre at floor level.
+        if (dx === 0 && dz >= -1 && dz <= 2) {
+          chunk.setBlock(lx, room.groundY, lz, BlockType.END_PORTAL_FRAME);
+        }
+      }
+    }
   }
 
   /** Nether surface height for a world column (used for portal placement). */
@@ -456,6 +523,23 @@ export class WorldGenerator {
     chunk.suspendHeightMapUpdates = true;
     const worldX = chunkPos.x * CHUNK_SIZE;
     const worldZ = chunkPos.z * CHUNK_SIZE;
+
+    // The End dimension chunks use separate island terrain generation.
+    if (this.isEndArea(worldX)) {
+      this.generateEndChunk(chunk, worldX, worldZ);
+      chunk.suspendHeightMapUpdates = false;
+      chunk.rebuildHeightMap();
+      for (let x = 0; x < CHUNK_SIZE; x++) {
+        for (let z = 0; z < CHUNK_SIZE; z++) {
+          const surface = endSurfaceHeight(worldX + x, worldZ + z);
+          chunk.heightMap[z * CHUNK_SIZE + x] = surface < 0 ? 0 : surface;
+        }
+      }
+      chunk.generated = true;
+      chunk.dirty = true;
+      chunk.persistenceDirty = false;
+      return chunk;
+    }
 
     // Nether dimension chunks use entirely separate terrain generation.
     if (this.isNetherArea(worldX)) {
@@ -509,6 +593,9 @@ export class WorldGenerator {
 
     // Generate villages (if in a suitable biome).
     this.generateVillages(chunk);
+
+    // The Overworld stronghold with the End portal frames.
+    this.generateStrongholdRoom(chunk);
     
     chunk.suspendHeightMapUpdates = false;
     chunk.rebuildHeightMap();
@@ -599,6 +686,46 @@ export class WorldGenerator {
 
     // Nether fortress ruins.
     this.generateNetherFortress(chunk, worldX, worldZ);
+  }
+
+  /** The End: a floating end-stone island with obsidian pillars over void. */
+  private generateEndChunk(chunk: Chunk, worldX: number, worldZ: number): void {
+    for (let x = 0; x < CHUNK_SIZE; x++) {
+      for (let z = 0; z < CHUNK_SIZE; z++) {
+        const wx = worldX + x;
+        const wz = worldZ + z;
+        chunk.setBiome(x, z, BiomeType.THE_END);
+        const surface = endSurfaceHeight(wx, wz);
+        chunk.heightMap[z * CHUNK_SIZE + x] = surface < 0 ? 0 : surface;
+        if (surface < 0) continue; // void outside the island
+        for (let y = 0; y <= surface; y++) {
+          chunk.setBlock(x, y, z, BlockType.END_STONE);
+        }
+        // End stone bricks crust near the rim, like vanilla's outer islands.
+        if (surface > 40 && hash2(Math.floor(wx / 5), Math.floor(wz / 5), 631) < 0.25) {
+          chunk.setBlock(x, surface, z, BlockType.END_STONE_BRICKS);
+        }
+      }
+    }
+
+    // Obsidian pillars with platforms on the outer ring.
+    for (const pillar of endPillarPositions()) {
+      const lx = pillar.x - worldX;
+      const lz = pillar.z - worldZ;
+      if (lx < 0 || lx >= CHUNK_SIZE || lz < 0 || lz >= CHUNK_SIZE) continue;
+      const surface = endSurfaceHeight(pillar.x, pillar.z);
+      if (surface < 0) continue;
+      const top = surface + 34;
+      for (let y = surface; y <= top; y++) chunk.setBlock(lx, y, lz, BlockType.OBSIDIAN);
+      for (let dx = -1; dx <= 1; dx++) {
+        for (let dz = -1; dz <= 1; dz++) {
+          const px = lx + dx;
+          const pz = lz + dz;
+          if (px < 0 || px >= CHUNK_SIZE || pz < 0 || pz >= CHUNK_SIZE) continue;
+          chunk.setBlock(px, top + 1, pz, BlockType.OBSIDIAN);
+        }
+      }
+    }
   }
 
   /** Stamp simplified nether fortress walkways and a central hall. */

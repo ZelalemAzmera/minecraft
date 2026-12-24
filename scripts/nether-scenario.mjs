@@ -205,16 +205,15 @@ export async function runNetherScenario({ report, cdp, evaluate, screenshot, sen
   // =========================================================================
   let travel = { ok: false };
   let arrived = null;
-  for (let attempt = 0; attempt < 3 && !travel.ok; attempt++) {
-    if (interiorCenter) {
-      await lookAt(interiorCenter);
-      await sleep(250);
+  for (let attempt = 0; attempt < 2 && !travel.ok; attempt++) {
+    for (let push = 0; push < 6 && !travel.ok; push++) {
+      if (interiorCenter) {
+        await lookAt(interiorCenter);
+        await sleep(150);
+      }
+      await holdKey('KeyW', 'w', 87, 700);
+      travel = await waitUntil('({ x: game.player.getState().position.x })', v => v && v.x >= NETHER_START, 2500, 400);
     }
-    await sendKey('Space', ' ', 32, true);
-    await sleep(60);
-    await sendKey('Space', ' ', 32, false);
-    await holdKey('KeyW', 'w', 87, 900);
-    travel = await waitUntil('({ x: game.player.getState().position.x })', v => v && v.x >= NETHER_START, 12000, 400);
   }
   if (travel.ok) {
     arrived = await evaluate(`(() => {
@@ -263,14 +262,13 @@ export async function runNetherScenario({ report, cdp, evaluate, screenshot, sen
     await sleep(250);
     await holdKey('KeyW', 'w', 87, 400);
     await sleep(300);
-    for (let attempt = 0; attempt < 3 && !returned.ok; attempt++) {
-      await lookAt({ x: arrivalPortal.x, y: arrivalPortal.y + 1, z: arrivalPortal.z });
-      await sleep(250);
-      await sendKey('Space', ' ', 32, true);
-      await sleep(60);
-      await sendKey('Space', ' ', 32, false);
-      await holdKey('KeyW', 'w', 87, 900);
-      returned = await waitUntil('({ x: game.player.getState().position.x })', v => v && v.x < NETHER_START, 12000, 400);
+    for (let attempt = 0; attempt < 2 && !returned.ok; attempt++) {
+      for (let push = 0; push < 6 && !returned.ok; push++) {
+        await lookAt({ x: arrivalPortal.x, y: arrivalPortal.y + 1, z: arrivalPortal.z });
+        await sleep(150);
+        await holdKey('KeyW', 'w', 87, 700);
+        returned = await waitUntil('({ x: game.player.getState().position.x })', v => v && v.x < NETHER_START, 2500, 400);
+      }
     }
     if (returned.ok) {
       backState = await evaluate(`(() => {

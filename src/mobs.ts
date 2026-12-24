@@ -18,7 +18,7 @@ export interface MobDamageResult {
 const MOB_HEALTH: Partial<Record<EntityType, number>> = {
   [EntityType.ZOMBIE]: 20, [EntityType.SKELETON]: 20, [EntityType.CREEPER]: 20,
   [EntityType.SPIDER]: 16, [EntityType.COW]: 10, [EntityType.PIG]: 10,
-  [EntityType.SHEEP]: 8, [EntityType.CHICKEN]: 4,
+  [EntityType.SHEEP]: 8, [EntityType.CHICKEN]: 4, [EntityType.ENDER_DRAGON]: 200,
 };
 const ATTACK_RANGE = 1.6;
 const HOSTILE_SPEED = 2.0;
@@ -152,8 +152,9 @@ export function updateMobs(world: WorldManager, hooks: MobHooks, deltaTime: numb
   const player = hooks.getPlayerPosition();
   // The Nether has no day/night cycle: hostiles spawn and persist continuously.
   const nether = world.isNetherArea(player.x);
+  const end = world.isEndArea(player.x);
   const night = isNight(timeOfDay) || nether;
-  const daytime = !nether && timeOfDay >= DAYTIME_START && timeOfDay < DAYTIME_END;
+  const daytime = !nether && !end && timeOfDay >= DAYTIME_START && timeOfDay < DAYTIME_END;
 
   spawnTimer++;
   if (spawnTimer >= SPAWN_INTERVAL) {
@@ -195,13 +196,15 @@ export function updateMobs(world: WorldManager, hooks: MobHooks, deltaTime: numb
   }
 
   for (const entity of world.getEntities()) {
+    const dragon = entity.type === EntityType.ENDER_DRAGON;
     const hostile = HOSTILE_TYPES.has(entity.type);
     const passive = PASSIVE_TYPES.has(entity.type);
-    if (!hostile && !passive) continue;
+    if (!hostile && !passive && !dragon) continue;
     const pdx = entity.position.x - player.x;
     const pdz = entity.position.z - player.z;
     const playerDist = Math.hypot(pdx, pdz);
-    const despawn = playerDist > 72 || (hostile && !night) || (passive && playerDist > 48);
+    // The dragon never despawns; other mobs follow the usual distance rules.
+    const despawn = !dragon && (playerDist > 72 || (hostile && !night) || (passive && playerDist > 48));
     if (despawn) {
       world.removeEntity(entity.id);
       continue;
@@ -215,6 +218,30 @@ export function updateMobs(world: WorldManager, hooks: MobHooks, deltaTime: numb
       entity.velocity.x *= 0.82;
       entity.velocity.z *= 0.82;
       moveMob(world, entity, deltaTime);
+      continue;
+    }
+
+    if (dragon) {
+      // The dragon hovers above the player and swoops for melee hits.
+      const dist = Math.hypot(pdx, pdz) || 0.001;
+      entity.rotation.y = Math.atan2(pdx, pdz);
+      let attackTimer = Math.max(0, Number(entity.data.attackTimer ?? 0) - 1);
+      if (dist > 4) {
+        entity.velocity.x = (-pdx / dist) * 2.5;
+        entity.velocity.z = (-pdz / dist) * 2.5;
+      } else {
+        entity.velocity.x = 0;
+        entity.velocity.z = 0;
+        if (attackTimer <= 0) {
+          attackTimer = 50;
+          hooks.damagePlayer(MOB_ATTACK_DAMAGE[EntityType.ENDER_DRAGON] ?? 6, EntityType.ENDER_DRAGON);
+        }
+      }
+      entity.data.attackTimer = attackTimer;
+      entity.position.x += entity.velocity.x * deltaTime;
+      entity.position.z += entity.velocity.z * deltaTime;
+      entity.position.y += (player.y + 6 - entity.position.y) * Math.min(1, 1.5 * deltaTime);
+      entity.onGround = false;
       continue;
     }
 

@@ -330,6 +330,20 @@ export const CRAFTING_RECIPES: SimpleRecipe[] = [
     keys: { A: ItemType.IRON_INGOT, B: ItemType.FLINT },
     result: { type: ItemType.FLINT_AND_STEEL, count: 1 },
   },
+  // Blaze Powder (one blaze rod yields two)
+  {
+    id: 'blaze_powder',
+    pattern: ['A'],
+    keys: { A: ItemType.BLAZE_ROD },
+    result: { type: ItemType.BLAZE_POWDER, count: 2 },
+  },
+  // Eye of Ender (blaze powder + ender pearl)
+  {
+    id: 'eye_of_ender',
+    pattern: ['AB'],
+    keys: { A: ItemType.BLAZE_POWDER, B: ItemType.ENDER_PEARL },
+    result: { type: ItemType.EYE_OF_ENDER, count: 1 },
+  },
   // Brewing Stand
   {
     id: 'brewing_stand',

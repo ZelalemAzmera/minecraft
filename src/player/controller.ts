@@ -8,6 +8,9 @@ import { getFoodValue, canEat, applyFood } from '../food';
 import { SavedPlayerState } from '../world/persistence';
 import { TradingUI } from '../ui/tradingUI';
 import { buildNetherPortal } from '../world/nether';
+import { buildEndPortal } from '../world/end';
+import { FallTracker } from './fall';
+import { initAudio, playSfx } from '../audio';
 
 /** Input state */
 export interface InputState {
@@ -108,7 +111,10 @@ export class PlayerController {
   private hungerExhaustion: number = 0;
   private regenTimer: number = 0;
   private starvationTimer: number = 0;
+  private voidTimer: number = 0;
   private hurtCooldown: number = 0;
+  private fallTracker = new FallTracker();
+  private stepSoundTimer: number = 0;
   
   // Bobbing
   private bobTimer: number = 0;
@@ -176,6 +182,12 @@ export class PlayerController {
       this.state.inventory.slots[4] = { type: BlockType.TORCH, count: 16 };
       this.state.inventory.slots[5] = { type: ItemType.COOKED_BEEF, count: 8 };
       this.state.inventory.slots[6] = { type: ItemType.IRON_PICKAXE, count: 1 };
+    } else if (loadoutMode === 'end') {
+      // End exploration kit: eyes of ender for the stronghold portal.
+      this.state.inventory.slots[0] = { type: ItemType.EYE_OF_ENDER, count: 16 };
+      this.state.inventory.slots[1] = { type: ItemType.COOKED_BEEF, count: 8 };
+      this.state.inventory.slots[2] = { type: BlockType.TORCH, count: 32 };
+      this.state.inventory.slots[3] = { type: ItemType.IRON_PICKAXE, count: 1 };
     } else if (loadoutMode === 'test') {
       this.state.inventory.slots[0] = { type: BlockType.DIRT, count: 64 };
       this.state.inventory.slots[1] = { type: BlockType.STONE, count: 64 };
@@ -212,6 +224,7 @@ export class PlayerController {
     
     canvas.addEventListener('click', () => {
       canvas.focus();
+      initAudio();
       document.getElementById('play-hint')?.classList.add('hidden');
       // Embedded browsers may reject pointer lock; focused-canvas mouse look still works.
       try {
@@ -412,12 +425,32 @@ export class PlayerController {
     }
     
     // Handle gamemode-specific movement
+    const wasGrounded = this.state.isGrounded;
     if (this.state.gamemode === GameMode.CREATIVE || this.state.gamemode === GameMode.SPECTATOR) {
       this.updateCreativeMovement(deltaTime);
     } else {
       this.updateSurvivalMovement(deltaTime);
     }
-    
+
+    // Fall damage: track the fall while airborne and hurt on a hard landing.
+    this.fallTracker.update(this.state.velocity.y, this.state.isGrounded);
+    if (!wasGrounded && this.state.isGrounded) {
+      const fallDamage = this.fallTracker.takeLandedDamage();
+      if (fallDamage > 0) this.damage(fallDamage, 'fall');
+    }
+
+    // Footstep clicks while walking on the ground.
+    const horizontalSpeed = Math.hypot(this.state.velocity.x, this.state.velocity.z);
+    if (this.state.isGrounded && horizontalSpeed > 0.5) {
+      this.stepSoundTimer += deltaTime;
+      if (this.stepSoundTimer >= 0.4) {
+        this.stepSoundTimer = 0;
+        playSfx('step');
+      }
+    } else {
+      this.stepSoundTimer = 0;
+    }
+
     // Update world position
     this.world.setPlayerPosition(this.state.position);
     
@@ -619,6 +652,23 @@ export class PlayerController {
       }
     }
     
+    // Auto step-up: grounded players climb single-block ledges automatically.
+    if (this.state.isGrounded && (this.state.velocity.x !== 0 || this.state.velocity.z !== 0)) {
+      const aheadX = this.state.velocity.x !== 0
+        ? (this.state.velocity.x > 0 ? Math.floor(this.state.position.x + radius + 0.05) : Math.floor(this.state.position.x - radius - 0.05))
+        : Math.floor(this.state.position.x);
+      const aheadZ = this.state.velocity.z !== 0
+        ? (this.state.velocity.z > 0 ? Math.floor(this.state.position.z + radius + 0.05) : Math.floor(this.state.position.z - radius - 0.05))
+        : Math.floor(this.state.position.z);
+      const feetY = Math.floor(this.state.position.y);
+      const ahead = this.world.getBlock(aheadX, feetY, aheadZ);
+      if (ahead !== BlockType.AIR && isSolidBlock(ahead) &&
+          !isSolidBlock(this.world.getBlock(aheadX, feetY + 1, aheadZ)) &&
+          !isSolidBlock(this.world.getBlock(aheadX, feetY + 2, aheadZ))) {
+        this.state.position.y = feetY + 1;
+      }
+    }
+
     // Y resolution above may have moved the feet out of the floor. Recompute the
     // horizontal body range, otherwise the supporting ground blocks lateral motion.
     const horizontalMinY = Math.floor(this.state.position.y + 1e-6);
@@ -771,6 +821,11 @@ export class PlayerController {
         const axis = Math.abs(direction.z) > Math.abs(direction.x) ? 'x' : 'z';
         this.ignitePortal(hit.x, hit.y, hit.z, axis);
         consumed = true;
+      } else if (selected?.type === ItemType.EYE_OF_ENDER && hit && hitBlock === BlockType.END_PORTAL_FRAME) {
+        // An eye of ender placed on a frame lights the End portal.
+        buildEndPortal(this.world, hit.x, hit.y, hit.z);
+        this.onBlockPlace?.(hit.x, hit.y + 1, hit.z, BlockType.END_PORTAL);
+        consumed = true;
       } else if (hit && isBlockEntity && hitEntity) {
         this.onBlockInteract?.(hit.x, hit.y, hit.z, hitBlock);
         consumed = true;
@@ -866,6 +921,16 @@ export class PlayerController {
     } else {
       this.starvationTimer = 0;
     }
+    // Falling into The End's void (or below the world) is fatal.
+    if (this.state.position.y < -8) {
+      this.voidTimer += deltaTime;
+      if (this.voidTimer >= 1) {
+        this.voidTimer = 0;
+        this.damage(4, 'void');
+      }
+    } else {
+      this.voidTimer = 0;
+    }
   }
   
   /** Handle block breaking */
@@ -895,6 +960,7 @@ export class PlayerController {
         // Block broken
         const toolStats = this.getToolStats(tool);
         const drops = this.world.breakBlock(x, y, z, toolStats.type, toolStats.level);
+        playSfx('break');
         this.onBlockBreak?.(x, y, z, drops);
         
         // Add drops to inventory
@@ -966,6 +1032,7 @@ export class PlayerController {
     
     // Place block, then consume the item only when placement actually succeeded.
     if (!this.world.setBlock(x, y, z, item.type as BlockType)) return;
+    playSfx('place');
     if (this.state.gamemode !== GameMode.CREATIVE) {
       item.count--;
       if (item.count <= 0) {
@@ -1037,6 +1104,7 @@ export class PlayerController {
     if (!environmental && this.hurtCooldown > 0) return;
     if (!environmental) this.hurtCooldown = 0.5;
     this.state.health = Math.max(0, this.state.health - amount);
+    playSfx('hurt');
     this.onHealthChange?.(this.state.health);
     if (this.state.health <= 0) this.die();
   }

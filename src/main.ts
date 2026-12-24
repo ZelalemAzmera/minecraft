@@ -13,7 +13,12 @@ import { redstoneSim } from './redstone';
 import { updateMobs } from './mobs';
 import { PlayerState, GameMode, BlockType, Vec3, ItemStack, FaceDirection, ChunkPos, Entity } from './types';
 import { parseWorldSave, serializeWorldSave, SAVE_STORAGE_KEY, WorldSave } from './world/persistence';
+import { ParticleSystem } from './rendering/particles';
+import { playSfx } from './audio';
+import { initialWeather, advanceWeather, weatherSkyFactor, WeatherState } from './weather';
+import { getItemIconColor } from './ui/itemIcons';
 import { NETHER_START, NETHER_LAVA_LEVEL, travelToPortal } from './world/nether';
+import { END_CENTER_X, END_CENTER_Z, END_START, travelToEndPortal } from './world/end';
 import { worldToChunkPos } from './world/chunk';
 
 const SIMULATION_STEP = 1 / 20;
@@ -65,11 +70,17 @@ private blockEntityOpen: boolean = false;
   private worldReady: boolean = false;
   private lastAutosaveAt: number = 0;
 
-  // Nether portal travel
+  // Polish: particles, weather and sound
+  private particles!: ParticleSystem;
+  private weather: WeatherState = initialWeather();
+  private rainParticleTimer: number = 0;
+
+  // Dimension portal travel
   private portalCooldown: number = 0;
   // The player must step out of a portal before it can trigger again, so
   // arriving inside a portal never ping-pongs straight back.
   private portalArmed: boolean = true;
+  private dragonSpawned: boolean = false;
   
   // Settings
   private settings = {
@@ -229,6 +240,7 @@ private blockEntityOpen: boolean = false;
   private initRenderer(): void {
     this.blockRenderer = new BlockRenderer(this.scene, this.camera, this.renderer);
     this.mobRenderer = new MobRenderer(this.scene);
+    this.particles = new ParticleSystem(this.scene);
     this.world.onChunkLifecycle((pos, loaded) => {
       if (!loaded) this.blockRenderer.removeChunk(pos);
       this.invalidateChunkAndNeighbors(pos);
@@ -258,6 +270,8 @@ private blockEntityOpen: boolean = false;
     
     // Set up callbacks
     this.player.setOnBlockBreak((x, y, z, drops) => {
+      const color = drops.length > 0 ? getItemIconColor(drops[0].type) : '#c8c8c8';
+      this.particles.spawnBurst(x + 0.5, y + 0.5, z + 0.5, color);
       addChatMessage(this.hudContainer, `Broke block at ${x}, ${y}, ${z}`, 'system');
     });
     
@@ -525,6 +539,20 @@ private blockEntityOpen: boolean = false;
     this.world.update(deltaTime);
     this.checkPortalTravel(deltaTime);
 
+    // Weather cycles independently of the day/night clock.
+    this.weather = advanceWeather(this.weather, deltaTime, Math.random);
+    this.world.setRaining(this.weather.raining);
+    this.world.setThundering(this.weather.thundering);
+    if (this.weather.raining) {
+      this.rainParticleTimer += deltaTime;
+      if (this.rainParticleTimer >= 0.6) {
+        this.rainParticleTimer = 0;
+        const p = this.player.getState().position;
+        this.particles.spawnRain(p.x, p.y, p.z, 30);
+      }
+    }
+    this.particles.update(deltaTime);
+
     this.redstoneTimer += deltaTime;
     if (this.redstoneTimer >= 0.25) {
       redstoneSim.update(this.world);
@@ -542,7 +570,7 @@ private blockEntityOpen: boolean = false;
     this.updateSky();
   }
 
-  /** Teleport the player between the Overworld and the Nether via portal blocks. */
+  /** Teleport the player between dimensions via portal blocks. */
   private checkPortalTravel(deltaTime: number): void {
     this.portalCooldown = Math.max(0, this.portalCooldown - deltaTime);
     const state = this.player.getState();
@@ -550,7 +578,8 @@ private blockEntityOpen: boolean = false;
     const fx = Math.floor(pos.x);
     const fy = Math.floor(pos.y);
     const fz = Math.floor(pos.z);
-    const feetIsPortal = this.world.getBlock(fx, fy, fz) === BlockType.NETHER_PORTAL;
+    const feetBlock = this.world.getBlock(fx, fy, fz);
+    const feetIsPortal = feetBlock === BlockType.NETHER_PORTAL || feetBlock === BlockType.END_PORTAL;
     if (!feetIsPortal) {
       // Stepping out re-arms the portal for the next trip.
       this.portalArmed = true;
@@ -561,25 +590,53 @@ private blockEntityOpen: boolean = false;
     if (state.health <= 0) return;
 
     const inNether = this.world.isNetherArea(pos.x);
+    const inEnd = this.world.isEndArea(pos.x);
+    const usingEndPortal = feetBlock === BlockType.END_PORTAL;
+
     let destX: number;
     let destZ: number;
     let surfaceY: number;
-    if (inNether) {
+    let destination: 'overworld' | 'nether' | 'end';
+    if (usingEndPortal) {
+      if (inEnd) {
+        // End -> Overworld uses the 1:32 coordinate ratio.
+        destX = (fx - END_CENTER_X) * 32;
+        destZ = fz * 32;
+        destination = 'overworld';
+        surfaceY = this.world.getSurfaceY(destX, destZ);
+      } else {
+        // Overworld -> End: land on the island (never in the void). Rounded so
+        // negative Overworld coordinates map onto the island too.
+        destX = END_CENTER_X + Math.round(fx / 32);
+        destZ = Math.round(fz / 32);
+        destination = 'end';
+        surfaceY = this.world.getEndSurfaceY(destX, destZ);
+        if (surfaceY < 0) {
+          destX = END_CENTER_X;
+          destZ = END_CENTER_Z;
+          surfaceY = this.world.getEndSurfaceY(destX, destZ);
+        }
+      }
+    } else if (inNether) {
       // Nether -> Overworld uses the 1:8 coordinate ratio.
       destX = (fx - NETHER_START) * 8;
       destZ = fz * 8;
+      destination = 'overworld';
       surfaceY = this.world.getSurfaceY(destX, destZ);
     } else {
       destX = NETHER_START + Math.floor(fx / 8);
       destZ = Math.floor(fz / 8);
+      destination = 'nether';
       // Never drop the arrival platform into a lava lake.
       surfaceY = Math.max(this.world.getNetherSurfaceY(destX, destZ), NETHER_LAVA_LEVEL + 4);
     }
 
     // Generate the destination chunk so portal search/build sees real terrain.
     this.world.getChunk(worldToChunkPos(destX, destZ));
-    const result = travelToPortal(this.world, destX, destZ, surfaceY, 'z');
-    if (!inNether && result.built) {
+    const result = usingEndPortal || destination === 'end'
+      ? travelToEndPortal(this.world, destX, destZ, Math.max(surfaceY, 1))
+      : travelToPortal(this.world, destX, destZ, surfaceY, 'z');
+    if (destination === 'nether' && result.built) {
       // Lay a netherrack apron around a freshly built arrival portal so the
       // player can step off without falling into lava or the void.
       const { x: pcx, z: pcz, groundY } = result.centre;
@@ -596,7 +653,30 @@ private blockEntityOpen: boolean = false;
     this.world.setPlayerPosition(this.player.getState().position);
     this.portalCooldown = 2.5;
     this.portalArmed = false;
-    addChatMessage(this.hudContainer, inNether ? 'Returned to the Overworld.' : 'Entered the Nether.', 'system');
+    playSfx('portal');
+
+    if (destination === 'end' && !this.dragonSpawned) {
+      this.dragonSpawned = true;
+      const dragonSurface = this.world.getEndSurfaceY(destX, destZ);
+      this.world.spawnEntity({
+        type: 33, // EntityType.ENDER_DRAGON
+        position: { x: destX + 0.5, y: Math.max(dragonSurface, 40) + 18, z: destZ + 20.5 },
+        velocity: { x: 0, y: 0, z: 0 },
+        rotation: { x: 0, y: 0, z: 0 },
+        health: 200,
+        maxHealth: 200,
+        onGround: false,
+        age: 0,
+        data: { attackTimer: 0, hurtTime: 0 },
+      });
+      addChatMessage(this.hudContainer, 'The Ender Dragon spreads its wings...', 'system');
+    }
+    addChatMessage(this.hudContainer,
+      destination === 'end' ? 'Entered The End.'
+        : destination === 'nether' ? 'Entered the Nether.'
+          : inNether ? 'Returned to the Overworld.'
+            : inEnd ? 'Returned to the Overworld.' : 'Returned to the Overworld.',
+      'system');
   }
 
   /** Outline the block the player is actually aiming at. */
@@ -681,6 +761,14 @@ private blockEntityOpen: boolean = false;
       skyColor.setHSL(0.65, 0.3, 0.1);
     }
     
+    // Storms darken the sky and dim the sun/moon.
+    const weatherFactor = weatherSkyFactor(this.weather);
+    if (sunLight) sunLight.intensity *= weatherFactor;
+    if (moonLight) moonLight.intensity *= weatherFactor;
+    if (this.weather.raining) {
+      skyColor.lerp(new THREE.Color(this.weather.thundering ? 0x4a5058 : 0x6a7078), 0.5);
+    }
+
     this.scene.background = skyColor;
     if (this.scene.fog) {
       this.scene.fog.color = skyColor;
@@ -953,6 +1041,7 @@ private blockEntityOpen: boolean = false;
     // Cleanup
     this.blockRenderer.dispose();
     this.mobRenderer.dispose();
+    this.particles?.dispose();
     this.player.dispose();
     this.hudContainer.remove();
     

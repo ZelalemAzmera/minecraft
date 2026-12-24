@@ -3,6 +3,7 @@ import path from 'node:path';
 import { runSurvivalScenario } from './survival-scenario.mjs';
 import { runCombatScenario } from './combat-food-scenario.mjs';
 import { runSaveScenario } from './save-scenario.mjs';
+import { runNetherScenario } from './nether-scenario.mjs';
 
 const CDP_HTTP = 'http://localhost:9222';
 // The prefilled hotbar loadout exists only for the regression suite; survival
@@ -193,6 +194,9 @@ try {
       clickElement, waitForValue, waitReady, lookAt, aim, mouse, sleep, GAME_URL });
   } else if (process.env.SCENARIO === 'save') {
     await runSaveScenario({ report, cdp, evaluate, screenshot, sendKey, tapKey, click,
+      clickElement, waitForValue, waitReady, lookAt, aim, mouse, sleep, GAME_URL });
+  } else if (process.env.SCENARIO === 'nether') {
+    await runNetherScenario({ report, cdp, evaluate, screenshot, sendKey, tapKey, click,
       clickElement, waitForValue, waitReady, lookAt, aim, mouse, sleep, GAME_URL });
   } else {
   await cdp('Page.navigate', { url: GAME_URL });

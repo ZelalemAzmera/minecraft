@@ -11,7 +11,8 @@
     "test:logic": "node --import tsx --test scripts/logic/*.test.ts",
     "test:survival": "npm run build && node scripts/test-survival.mjs",
     "test:combat": "npm run build && node scripts/test-combat.mjs",
-    "test:save": "npm run build && node scripts/test-save.mjs"
+    "test:save": "npm run build && node scripts/test-save.mjs",
+    "test:nether": "npm run build && node scripts/test-nether.mjs"
   },
   "devDependencies": {
     "tsx": "^4.23.16",

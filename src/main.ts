@@ -13,6 +13,8 @@ import { redstoneSim } from './redstone';
 import { updateMobs } from './mobs';
 import { PlayerState, GameMode, BlockType, Vec3, ItemStack, FaceDirection, ChunkPos, Entity } from './types';
 import { parseWorldSave, serializeWorldSave, SAVE_STORAGE_KEY, WorldSave } from './world/persistence';
+import { NETHER_START, NETHER_LAVA_LEVEL, travelToPortal } from './world/nether';
+import { worldToChunkPos } from './world/chunk';
 
 const SIMULATION_STEP = 1 / 20;
 const MAX_SIMULATION_STEPS = 5;
@@ -62,6 +64,12 @@ private blockEntityOpen: boolean = false;
   private loadedSave: WorldSave | null = null;
   private worldReady: boolean = false;
   private lastAutosaveAt: number = 0;
+
+  // Nether portal travel
+  private portalCooldown: number = 0;
+  // The player must step out of a portal before it can trigger again, so
+  // arriving inside a portal never ping-pongs straight back.
+  private portalArmed: boolean = true;
   
   // Settings
   private settings = {
@@ -239,13 +247,13 @@ private blockEntityOpen: boolean = false;
   /** Initialize player controller */
   private initPlayer(): void {
     const params = new URLSearchParams(window.location.search);
-    const testLoadout = params.get('loadout') === 'test';
+    const loadoutMode = params.get('loadout') ?? 'none';
     // Initial scenario parameter for the food test: starts hungry, never mutated at runtime.
     const hungerParam = Number(params.get('hunger'));
     const initialState = params.has('hunger') && Number.isFinite(hungerParam)
       ? { hunger: Math.max(0, Math.min(20, Math.floor(hungerParam))), saturation: 0 }
       : undefined;
-    this.player = new PlayerController(this.world, this.camera, this.renderer, initialState, testLoadout);
+    this.player = new PlayerController(this.world, this.camera, this.renderer, initialState, loadoutMode);
     this.player.setSensitivity(this.settings.sensitivity);
     
     // Set up callbacks
@@ -288,7 +296,8 @@ private blockEntityOpen: boolean = false;
     this.player.setOnMobKilled((type, drops, experience) => {
       const names: Record<number, string> = {
         1: 'Zombie', 2: 'Skeleton', 3: 'Creeper', 4: 'Spider', 5: 'Enderman',
-        6: 'Cow', 7: 'Pig', 8: 'Sheep', 9: 'Chicken', 28: 'Wither Skeleton', 29: 'Blaze',
+        6: 'Cow', 7: 'Pig', 8: 'Sheep', 9: 'Chicken', 10: 'Villager',
+        28: 'Wither Skeleton', 29: 'Blaze', 30: 'Magma Cube', 32: 'Ghast',
         33: 'Ender Dragon',
       };
       const dropped = drops.map(d => `${d.count}x ${d.type}`).join(', ');
@@ -514,6 +523,7 @@ private blockEntityOpen: boolean = false;
       this.updateBlockHighlight();
     }
     this.world.update(deltaTime);
+    this.checkPortalTravel(deltaTime);
 
     this.redstoneTimer += deltaTime;
     if (this.redstoneTimer >= 0.25) {
@@ -530,6 +540,63 @@ private blockEntityOpen: boolean = false;
     this.mobRenderer.update(this.world.getEntities());
     this.updateChunkMeshes();
     this.updateSky();
+  }
+
+  /** Teleport the player between the Overworld and the Nether via portal blocks. */
+  private checkPortalTravel(deltaTime: number): void {
+    this.portalCooldown = Math.max(0, this.portalCooldown - deltaTime);
+    const state = this.player.getState();
+    const pos = state.position;
+    const fx = Math.floor(pos.x);
+    const fy = Math.floor(pos.y);
+    const fz = Math.floor(pos.z);
+    const feetIsPortal = this.world.getBlock(fx, fy, fz) === BlockType.NETHER_PORTAL;
+    if (!feetIsPortal) {
+      // Stepping out re-arms the portal for the next trip.
+      this.portalArmed = true;
+      return;
+    }
+    if (!this.portalArmed || this.portalCooldown > 0) return;
+    if (this.inventoryOpen || this.blockEntityOpen || this.deathScreenOpen) return;
+    if (state.health <= 0) return;
+
+    const inNether = this.world.isNetherArea(pos.x);
+    let destX: number;
+    let destZ: number;
+    let surfaceY: number;
+    if (inNether) {
+      // Nether -> Overworld uses the 1:8 coordinate ratio.
+      destX = (fx - NETHER_START) * 8;
+      destZ = fz * 8;
+      surfaceY = this.world.getSurfaceY(destX, destZ);
+    } else {
+      destX = NETHER_START + Math.floor(fx / 8);
+      destZ = Math.floor(fz / 8);
+      // Never drop the arrival platform into a lava lake.
+      surfaceY = Math.max(this.world.getNetherSurfaceY(destX, destZ), NETHER_LAVA_LEVEL + 4);
+    }
+
+    // Generate the destination chunk so portal search/build sees real terrain.
+    this.world.getChunk(worldToChunkPos(destX, destZ));
+    const result = travelToPortal(this.world, destX, destZ, surfaceY, 'z');
+    if (!inNether && result.built) {
+      // Lay a netherrack apron around a freshly built arrival portal so the
+      // player can step off without falling into lava or the void.
+      const { x: pcx, z: pcz, groundY } = result.centre;
+      for (let dx = -2; dx <= 2; dx++) {
+        for (let dz = -2; dz <= 2; dz++) {
+          const b = this.world.getBlock(pcx + dx, groundY, pcz + dz);
+          if (b === BlockType.AIR || b === BlockType.LAVA) {
+            this.world.setBlock(pcx + dx, groundY, pcz + dz, BlockType.NETHERRACK);
+          }
+        }
+      }
+    }
+    this.player.setPosition(result.standAt);
+    this.world.setPlayerPosition(this.player.getState().position);
+    this.portalCooldown = 2.5;
+    this.portalArmed = false;
+    addChatMessage(this.hudContainer, inNether ? 'Returned to the Overworld.' : 'Entered the Nether.', 'system');
   }
 
   /** Outline the block the player is actually aiming at. */

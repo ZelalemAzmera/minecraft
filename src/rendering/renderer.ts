@@ -80,6 +80,8 @@ export class BlockRenderer {
       [BlockType.TORCH]: '#e6a92e', [BlockType.GLASS]: '#b8d9df', [BlockType.GLOWSTONE]: '#d7b85c',
       [BlockType.TNT]: '#b94135', [BlockType.OBSIDIAN]: '#251b36', [BlockType.NETHERRACK]: '#763c3c',
       [BlockType.SOUL_SAND]: '#665044', [BlockType.QUARTZ_BLOCK]: '#ded8cc', [BlockType.END_STONE]: '#d4d19a',
+      [BlockType.LAVA]: '#e85d1a', [BlockType.NETHER_PORTAL]: '#7a1fb8', [BlockType.GRAVEL]: '#7d7a75',
+      [BlockType.STONE_BRICKS]: '#7a7a72', [BlockType.NETHER_BRICKS]: '#2e1a1a',
     };
     ctx.fillStyle = colors[type] || `hsl(${(type * 47) % 360}, 28%, 48%)`;
     ctx.fillRect(ox, oy, TILE_SIZE, TILE_SIZE);

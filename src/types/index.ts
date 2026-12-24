@@ -99,6 +99,8 @@ export enum BlockType {
   END_STONE_BRICKS = 95,
   RED_SAND = 96,
   LAVA = 97,
+  NETHER_PORTAL = 98,
+  GRAVEL = 99,
 }
 
 /** Block properties */
@@ -409,6 +411,7 @@ export enum ItemType {
   NETHER_STAR = 544,
   OBSIDIAN = 545,
   WOOD_SLAB = 546,
+  FLINT = 547,
   // Note: QUARTZ, MILK_BUCKET, SUGAR, NETHERITE_SCRAP already defined above
 }
 

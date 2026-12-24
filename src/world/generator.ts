@@ -1,6 +1,10 @@
 import { BlockType, CHUNK_SIZE, CHUNK_HEIGHT, ChunkPos, BiomeType, Vec3 } from '../types';
 import { Chunk, ChunkSection, SECTION_SIZE, chunkKey, worldToLocal } from './chunk';
 import { isSolidBlock, getBlockDefinition } from './blocks';
+import {
+  NETHER_START, NETHER_CEILING, NETHER_LAVA_LEVEL, netherSurfaceHeight,
+  fortressForCell, hash2,
+} from './nether';
 import { VillageSite, buildVillageLayout, groupLayoutByColumn, VILLAGE_RADIUS, VILLAGE_FLATTEN_MARGIN } from './village';
 
 /** Fast pseudo-random number generator */
@@ -409,6 +413,7 @@ export class WorldGenerator {
   private treeNoise: Noise2D;
   private structureNoise: Noise2D;
   private villageNoise: Noise2D;
+  private netherNoise: Noise2D;
   
   constructor(seed: number = Date.now()) {
     this.seed = seed;
@@ -423,15 +428,52 @@ export class WorldGenerator {
     this.treeNoise = new Noise2D(seed + 9);
     this.structureNoise = new Noise2D(seed + 10);
     this.villageNoise = new Noise2D(seed + 11);
+    this.netherNoise = new Noise2D(seed + 12);
 
   }
   
+  /** True when the world column belongs to the Nether dimension. */
+  isNetherArea(worldX: number): boolean {
+    return worldX >= NETHER_START;
+  }
+
+  /** Nether surface height for a world column (used for portal placement). */
+  getNetherSurfaceY(worldX: number, worldZ: number): number {
+    return netherSurfaceHeight(worldX, worldZ, this.netherNoise);
+  }
+
+  /** Overworld surface height for a world column (used for portal placement). */
+  getSurfaceY(worldX: number, worldZ: number): number {
+    const biome = this.getBiome(worldX, worldZ);
+    const biomeData = BIOMES.get(biome);
+    if (!biomeData) return 64;
+    return this.getHeight(worldX, worldZ, biomeData);
+  }
+
   /** Generate a chunk */
   generateChunk(chunkPos: ChunkPos): Chunk {
     const chunk = new Chunk(chunkPos);
     chunk.suspendHeightMapUpdates = true;
     const worldX = chunkPos.x * CHUNK_SIZE;
     const worldZ = chunkPos.z * CHUNK_SIZE;
+
+    // Nether dimension chunks use entirely separate terrain generation.
+    if (this.isNetherArea(worldX)) {
+      this.generateNetherChunk(chunk, worldX, worldZ);
+      chunk.suspendHeightMapUpdates = false;
+      chunk.rebuildHeightMap();
+      // The bedrock ceiling would otherwise dominate every column's height;
+      // restore the true nether floor surface for spawns and portals.
+      for (let x = 0; x < CHUNK_SIZE; x++) {
+        for (let z = 0; z < CHUNK_SIZE; z++) {
+          chunk.heightMap[z * CHUNK_SIZE + x] = netherSurfaceHeight(worldX + x, worldZ + z, this.netherNoise);
+        }
+      }
+      chunk.generated = true;
+      chunk.dirty = true;
+      chunk.persistenceDirty = false;
+      return chunk;
+    }
     
     // Generate heightmap and biomes for each column
     for (let x = 0; x < CHUNK_SIZE; x++) {
@@ -455,6 +497,9 @@ export class WorldGenerator {
     
     // Generate caves
     this.generateCaves(chunk);
+
+    // Lava pools on cave floors deep underground (source of obsidian).
+    this.generateLavaPools(chunk);
     
     // Generate ores
     this.generateOres(chunk);
@@ -471,6 +516,149 @@ export class WorldGenerator {
     chunk.dirty = true;
     chunk.persistenceDirty = false;
     return chunk;
+  }
+
+  /** Deep underground lava pools so players can harvest obsidian. */
+  private generateLavaPools(chunk: Chunk): void {
+    const worldX = chunk.position.x * CHUNK_SIZE;
+    const worldZ = chunk.position.z * CHUNK_SIZE;
+    for (let x = 0; x < CHUNK_SIZE; x++) {
+      for (let z = 0; z < CHUNK_SIZE; z++) {
+        const wx = worldX + x;
+        const wz = worldZ + z;
+        // Only in patchy regions deep down.
+        if (hash2(Math.floor(wx / 6), Math.floor(wz / 6), 913) > 0.12) continue;
+        for (let y = 6; y <= 24; y++) {
+          if (chunk.getBlock(x, y, z) !== BlockType.AIR) continue;
+          const below = chunk.getBlock(x, y - 1, z);
+          if (below === BlockType.AIR || !isSolidBlock(below)) continue;
+          // Fill a small pool on the cave floor.
+          let depth = 0;
+          while (depth < 3 && chunk.getBlock(x, y + depth, z) === BlockType.AIR) {
+            chunk.setBlock(x, y + depth, z, BlockType.LAVA);
+            depth++;
+          }
+          break;
+        }
+      }
+    }
+  }
+
+  /** Nether terrain: netherrack caves of rock, lava seas, glowstone, soul sand, quartz. */
+  private generateNetherChunk(chunk: Chunk, worldX: number, worldZ: number): void {
+    for (let x = 0; x < CHUNK_SIZE; x++) {
+      for (let z = 0; z < CHUNK_SIZE; z++) {
+        const wx = worldX + x;
+        const wz = worldZ + z;
+        chunk.setBiome(x, z, BiomeType.NETHER_WASTES);
+        const surface = netherSurfaceHeight(wx, wz, this.netherNoise);
+        chunk.heightMap[z * CHUNK_SIZE + x] = surface;
+
+        // Bedrock floor.
+        chunk.setBlock(x, 0, z, BlockType.BEDROCK);
+        for (let y = 1; y <= surface; y++) {
+          chunk.setBlock(x, y, z, BlockType.NETHERRACK);
+        }
+        // Soul sand patches on the surface.
+        if (surface > 2 && hash2(Math.floor(wx / 9), Math.floor(wz / 9), 311) < 0.22) {
+          chunk.setBlock(x, surface, z, BlockType.SOUL_SAND);
+        }
+        // Lava sea fills low terrain.
+        for (let y = surface + 1; y <= NETHER_LAVA_LEVEL; y++) {
+          chunk.setBlock(x, y, z, BlockType.LAVA);
+        }
+        // Carve air pockets (nether "caves") above the lava line.
+        const cave = this.caveNoise3D.noise3D(wx * 0.03, (surface + 6) * 0.03, wz * 0.03);
+        if (Math.abs(cave) > 0.62 && surface + 4 < NETHER_CEILING - 4) {
+          for (let y = surface + 1; y <= Math.min(surface + 6, NETHER_LAVA_LEVEL + 8); y++) {
+            chunk.setBlock(x, y, z, BlockType.AIR);
+          }
+        }
+        // Ceiling: netherrack with glowstone clusters, bedrock on top.
+        for (let y = NETHER_CEILING - 6; y < NETHER_CEILING; y++) {
+          if (hash2(wx * 3 + y, wz * 5 - y, 419) < 0.035) {
+            chunk.setBlock(x, y, z, BlockType.GLOWSTONE);
+          } else {
+            chunk.setBlock(x, y, z, BlockType.NETHERRACK);
+          }
+        }
+        chunk.setBlock(x, NETHER_CEILING, z, BlockType.BEDROCK);
+        for (let y = NETHER_CEILING + 1; y < CHUNK_HEIGHT; y++) {
+          chunk.setBlock(x, y, z, BlockType.AIR);
+        }
+      }
+    }
+
+    // Quartz ore veins in the netherrack.
+    for (let i = 0; i < 5; i++) {
+      const vx = Math.floor(this.netherNoise.noise2D(worldX + i * 977, worldZ - i * 613) * 8 + 8);
+      const vz = Math.floor(this.netherNoise.noise2D(worldZ + i * 733, worldX + i * 521) * 8 + 8);
+      const vy = 20 + Math.floor(this.netherNoise.noise2D(worldX - i * 311, worldZ + i * 419) * 10 + 10);
+      this.generateVein(chunk, vx, vy, vz, BlockType.QUARTZ_ORE, 10, [BlockType.NETHERRACK]);
+    }
+
+    // Nether fortress ruins.
+    this.generateNetherFortress(chunk, worldX, worldZ);
+  }
+
+  /** Stamp simplified nether fortress walkways and a central hall. */
+  private generateNetherFortress(chunk: Chunk, worldX: number, worldZ: number): void {
+    const fortress = fortressForCell(worldX + CHUNK_SIZE / 2, worldZ + CHUNK_SIZE / 2);
+    if (!fortress) return;
+    const { cx, cz, pathY } = fortress;
+
+    // Walkway along x through the chunk at the fortress path height.
+    for (let x = 0; x < CHUNK_SIZE; x++) {
+      const wx = worldX + x;
+      const localZ = cz - worldZ;
+      if (localZ < 0 || localZ >= CHUNK_SIZE) continue;
+      // Floor and railing.
+      chunk.setBlock(x, pathY, localZ, BlockType.NETHER_BRICKS);
+      if (x % 7 === 0) {
+        chunk.setBlock(x, pathY + 1, localZ, BlockType.NETHER_BRICKS);
+        chunk.setBlock(x, pathY + 2, localZ, BlockType.NETHER_BRICKS);
+      }
+      // Support pillars down toward the ground every 11 blocks.
+      if (x % 11 === 0) {
+        for (let y = pathY - 1; y >= 30; y--) {
+          if (chunk.getBlock(x, y, localZ) === BlockType.AIR || chunk.getBlock(x, y, localZ) === BlockType.LAVA) {
+            chunk.setBlock(x, y, localZ, BlockType.NETHER_BRICKS);
+          } else break;
+        }
+      }
+    }
+
+    // Central hall when the chunk contains the fortress centre.
+    const localCX = cx - worldX;
+    const localCZ = cz - worldZ;
+    if (localCX >= -3 && localCX <= 3 && localCZ >= -3 && localCZ <= 3) {
+      for (let dx = -3; dx <= 3; dx++) {
+        for (let dz = -3; dz <= 3; dz++) {
+          const x = localCX + dx;
+          const z = localCZ + dz;
+          if (x < 0 || x >= CHUNK_SIZE || z < 0 || z >= CHUNK_SIZE) continue;
+          // Hollow hall: floor, walls, ceiling, one doorway.
+          const edge = Math.abs(dx) === 3 || Math.abs(dz) === 3;
+          chunk.setBlock(x, pathY - 1, z, BlockType.NETHER_BRICKS); // floor
+          chunk.setBlock(x, pathY + 4, z, BlockType.NETHER_BRICKS); // ceiling
+          if (edge) {
+            const doorway = dx === -3 && dz === 0;
+            if (!doorway) chunk.setBlock(x, pathY, z, BlockType.NETHER_BRICKS);
+            if (!doorway) chunk.setBlock(x, pathY + 1, z, BlockType.NETHER_BRICKS);
+            if (!(dx === -3 && (dz === 1 || dz === -1))) chunk.setBlock(x, pathY + 2, z, BlockType.NETHER_BRICKS);
+            if (!(dx === -3 && (dz === 1 || dz === -1))) chunk.setBlock(x, pathY + 3, z, BlockType.NETHER_BRICKS);
+          } else {
+            chunk.setBlock(x, pathY, z, BlockType.AIR);
+            chunk.setBlock(x, pathY + 1, z, BlockType.AIR);
+            chunk.setBlock(x, pathY + 2, z, BlockType.AIR);
+            chunk.setBlock(x, pathY + 3, z, BlockType.AIR);
+            if (hash2(worldX + x, worldZ + z, 517) < 0.2) {
+              chunk.setBlock(x, pathY, z, BlockType.GLOWSTONE);
+            }
+          }
+        }
+      }
+    }
   }
   
   /** Get biome at world position */
@@ -730,6 +918,16 @@ export class WorldGenerator {
           const wz = worldZ + z;
           if (this.columnRoll(wx, wz, 0x7e55) < biomeData.treeFrequency) {
             this.generateTree(chunk, x, height + 1, z, biomeData);
+          }
+        }
+
+        // Gravel patches on the surface (the only source of flint).
+        if (blockBelow === biomeData.topBlock) {
+          const wx = worldX + x;
+          const wz = worldZ + z;
+          if (this.columnRoll(wx, wz, 0x6f11) < 0.012) {
+            chunk.setBlock(x, height, z, BlockType.GRAVEL);
+            if (height > 1) chunk.setBlock(x, height - 1, z, BlockType.GRAVEL);
           }
         }
         

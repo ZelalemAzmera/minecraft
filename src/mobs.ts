@@ -44,7 +44,7 @@ function countMobs(world: WorldManager, types: ReadonlySet<EntityType>): number 
   return world.getEntities().filter(e => types.has(e.type)).length;
 }
 
-function spawnMob(world: WorldManager, type: EntityType, x: number, z: number, referenceY: number): Entity | null {
+function spawnMob(world: WorldManager, type: EntityType, x: number, z: number, referenceY: number, heightWindow = 8): Entity | null {
   // Never query unloaded chunks: getBlock would generate a fresh chunk per probe.
   const chunk = world.getChunkAt(x, z);
   if (!chunk) return null;
@@ -54,7 +54,7 @@ function spawnMob(world: WorldManager, type: EntityType, x: number, z: number, r
   if (!Number.isFinite(surface) || surface < 1 || surface >= 250) return null;
   // Only surface spawns close to the player's elevation; deep valleys/caves below
   // the player are unreachable and would just waste the mob cap.
-  if (Math.abs(surface + 1 - referenceY) > 8) return null;
+  if (Math.abs(surface + 1 - referenceY) > heightWindow) return null;
   const ground = world.getBlock(x, surface, z);
   if (ground === BlockType.WATER || ground === BlockType.LEAVES || ground === BlockType.WOOD_LOG) return null;
   if (PASSIVE_TYPES.has(type) && ground !== BlockType.GRASS) return null;
@@ -149,9 +149,11 @@ export function damageMob(world: WorldManager, entity: Entity, damage: number, k
 /** Spawn mobs, move them, and resolve hostile attacks. Called once per simulation tick. */
 export function updateMobs(world: WorldManager, hooks: MobHooks, deltaTime: number): void {
   const timeOfDay = world.getTimeOfDay();
-  const night = isNight(timeOfDay);
-  const daytime = timeOfDay >= DAYTIME_START && timeOfDay < DAYTIME_END;
   const player = hooks.getPlayerPosition();
+  // The Nether has no day/night cycle: hostiles spawn and persist continuously.
+  const nether = world.isNetherArea(player.x);
+  const night = isNight(timeOfDay) || nether;
+  const daytime = !nether && timeOfDay >= DAYTIME_START && timeOfDay < DAYTIME_END;
 
   spawnTimer++;
   if (spawnTimer >= SPAWN_INTERVAL) {
@@ -160,17 +162,21 @@ export function updateMobs(world: WorldManager, hooks: MobHooks, deltaTime: numb
     const passive = daytime && countMobs(world, PASSIVE_TYPES) < MAX_PASSIVE;
     if (hostile || passive) {
       // Sample a handful of columns per interval so hills/valleys around the
-      // player do not starve spawning for long stretches.
-      for (let attempt = 0; attempt < 8; attempt++) {
+      // player do not starve spawning for long stretches. The Nether's rugged
+      // terrain gets more attempts and a wider elevation window.
+      const attempts = nether ? 16 : 8;
+      for (let attempt = 0; attempt < attempts; attempt++) {
         const x = Math.floor(player.x) + Math.floor(Math.random() * (2 * RANDOM_SPAN + 1)) - RANDOM_SPAN;
         const z = Math.floor(player.z) + Math.floor(Math.random() * (2 * RANDOM_SPAN + 1)) - RANDOM_SPAN;
         const dist = Math.hypot(x - player.x, z - player.z);
         if (hostile && dist <= 8) continue;
         if (passive && (dist <= 6 || dist >= 26)) continue;
-        const type = hostile
-          ? (EntityType.ZOMBIE + Math.floor(Math.random() * 3)) as EntityType
-          : [EntityType.COW, EntityType.PIG, EntityType.SHEEP, EntityType.CHICKEN][Math.floor(Math.random() * 4)];
-        if (spawnMob(world, type, x, z, player.y)) break;
+        const type = nether
+          ? (Math.random() < 0.7 ? EntityType.BLAZE : EntityType.MAGMA_CUBE)
+          : hostile
+            ? (EntityType.ZOMBIE + Math.floor(Math.random() * 3)) as EntityType
+            : [EntityType.COW, EntityType.PIG, EntityType.SHEEP, EntityType.CHICKEN][Math.floor(Math.random() * 4)];
+        if (spawnMob(world, type, x, z, player.y, nether ? 12 : 8)) break;
       }
     }
   }

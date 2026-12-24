@@ -74,6 +74,7 @@ export class WorldManager implements World {
   private blockEdits: Map<string, Map<number, number>> = new Map();
   private savedPlayerPosition: Vec3 | null = null;
   private worldSpawn: Vec3 = { x: 0, y: 64, z: 0 };
+  private inBlockUpdate: boolean = false;
   
   // Time/Weather
   private timeOfDay: number = 0;
@@ -164,6 +165,15 @@ export class WorldManager implements World {
 
   /** Original world spawn (used for respawning even after loading a save). */
   getSpawnPosition(): Vec3 { return { ...this.worldSpawn }; }
+
+  /** True when the world column belongs to the Nether dimension. */
+  isNetherArea(x: number): boolean { return this.generator.isNetherArea(x); }
+
+  /** Surface height of a Nether column (for portal placement). */
+  getNetherSurfaceY(x: number, z: number): number { return this.generator.getNetherSurfaceY(x, z); }
+
+  /** Overworld surface height of a column (for portal placement). */
+  getSurfaceY(x: number, z: number): number { return this.generator.getSurfaceY(x, z); }
 
   getBlockEditsCount(): number {
     let total = 0;
@@ -392,6 +402,20 @@ export class WorldManager implements World {
       
       // Update neighbor chunks if on border
       this.updateNeighborChunks(chunkPos, local.x, local.z);
+
+      // Run block update logic (e.g. water next to lava turns it to obsidian).
+      // The guard prevents recursive update chains from looping.
+      if (!this.inBlockUpdate) {
+        const def = getBlockDefinition(type);
+        if (def?.onUpdate) {
+          this.inBlockUpdate = true;
+          try {
+            def.onUpdate(this, x, y, z);
+          } finally {
+            this.inBlockUpdate = false;
+          }
+        }
+      }
     }
     
     return changed;

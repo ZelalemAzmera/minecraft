@@ -6,6 +6,7 @@ export const ENTITY_BOXES: Partial<Record<EntityType, { width: number; height: n
   [EntityType.SKELETON]: { width: 0.6, height: 1.9 },
   [EntityType.CREEPER]: { width: 0.6, height: 1.7 },
   [EntityType.SPIDER]: { width: 1.2, height: 0.8 },
+  [EntityType.MAGMA_CUBE]: { width: 0.8, height: 0.8 },
   [EntityType.ENDERMAN]: { width: 0.6, height: 2.9 },
   [EntityType.COW]: { width: 0.9, height: 1.4 },
   [EntityType.PIG]: { width: 0.9, height: 0.9 },
@@ -124,6 +125,7 @@ export function getMobDrops(type: EntityType): ItemStack[] {
     case EntityType.SKELETON:
     case EntityType.WITHER_SKELETON: return [{ type: ItemType.BONE, count: 1 }];
     case EntityType.CREEPER: return [{ type: ItemType.GUNPOWDER, count: 1 }];
+    case EntityType.MAGMA_CUBE: return [{ type: ItemType.MAGMA_CREAM, count: 1 }];
     case EntityType.SPIDER: return [{ type: ItemType.STRING, count: 1 }];
     case EntityType.ENDERMAN: return [{ type: ItemType.ENDER_PEARL, count: 1 }];
     case EntityType.BLAZE: return [{ type: ItemType.BLAZE_ROD, count: 1 }];

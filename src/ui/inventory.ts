@@ -323,6 +323,13 @@ export const CRAFTING_RECIPES: SimpleRecipe[] = [
     keys: { A: ItemType.BOOK, B: ItemType.DIAMOND, C: BlockType.OBSIDIAN, D: BlockType.OBSIDIAN },
     result: { type: BlockType.ENCHANTING_TABLE, count: 1 },
   },
+  // Flint and Steel (iron over flint)
+  {
+    id: 'flint_and_steel',
+    pattern: ['A', 'B'],
+    keys: { A: ItemType.IRON_INGOT, B: ItemType.FLINT },
+    result: { type: ItemType.FLINT_AND_STEEL, count: 1 },
+  },
   // Brewing Stand
   {
     id: 'brewing_stand',

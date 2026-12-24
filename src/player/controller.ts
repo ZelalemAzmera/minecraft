@@ -7,6 +7,7 @@ import { damageMob } from '../mobs';
 import { getFoodValue, canEat, applyFood } from '../food';
 import { SavedPlayerState } from '../world/persistence';
 import { TradingUI } from '../ui/tradingUI';
+import { buildNetherPortal } from '../world/nether';
 
 /** Input state */
 export interface InputState {
@@ -131,7 +132,7 @@ export class PlayerController {
     camera: THREE.Camera,
     renderer: THREE.WebGLRenderer,
     initialState?: Partial<PlayerState>,
-    testLoadout: boolean = false
+    loadoutMode: string = 'none'
   ) {
     this.world = world;
     this.camera = camera;
@@ -164,9 +165,18 @@ export class PlayerController {
       ...initialState,
     };
     
-    // Normal survival starts empty. The explicit test loadout is selected only by
-    // an initial URL scenario, never by runtime console/state mutation.
-    if (testLoadout) {
+    // Normal survival starts empty. Explicit loadouts are selected only by an
+    // initial URL scenario, never by runtime console/state mutation.
+    if (loadoutMode === 'nether') {
+      // Nether portal kit: craft flint and steel, build a frame, travel.
+      this.state.inventory.slots[0] = { type: BlockType.OBSIDIAN, count: 12 };
+      this.state.inventory.slots[1] = { type: ItemType.FLINT, count: 2 };
+      this.state.inventory.slots[2] = { type: ItemType.IRON_INGOT, count: 2 };
+      this.state.inventory.slots[3] = { type: BlockType.CRAFTING_TABLE, count: 1 };
+      this.state.inventory.slots[4] = { type: BlockType.TORCH, count: 16 };
+      this.state.inventory.slots[5] = { type: ItemType.COOKED_BEEF, count: 8 };
+      this.state.inventory.slots[6] = { type: ItemType.IRON_PICKAXE, count: 1 };
+    } else if (loadoutMode === 'test') {
       this.state.inventory.slots[0] = { type: BlockType.DIRT, count: 64 };
       this.state.inventory.slots[1] = { type: BlockType.STONE, count: 64 };
       this.state.inventory.slots[2] = { type: BlockType.WOOD_PLANKS, count: 64 };
@@ -176,6 +186,13 @@ export class PlayerController {
       this.state.inventory.slots[6] = { type: ItemType.IRON_PICKAXE, count: 1 };
       this.state.inventory.slots[7] = { type: ItemType.COOKED_BEEF, count: 16 };
       this.state.inventory.slots[8] = { type: ItemType.BUCKET, count: 1 };
+      // Travel/trading materials kept out of the hotbar so hotbar-driven tests
+      // are unaffected: nether portal kit plus trade currencies.
+      this.state.inventory.slots[9] = { type: BlockType.OBSIDIAN, count: 12 };
+      this.state.inventory.slots[10] = { type: ItemType.FLINT, count: 2 };
+      this.state.inventory.slots[11] = { type: ItemType.IRON_INGOT, count: 2 };
+      this.state.inventory.slots[12] = { type: ItemType.EMERALD, count: 16 };
+      this.state.inventory.slots[13] = { type: ItemType.COAL, count: 24 };
     }
     
     // Set up pointer lock
@@ -744,8 +761,15 @@ export class PlayerController {
                             hitBlock === BlockType.CRAFTING_TABLE ||
                             hitBlock === BlockType.ENCHANTING_TABLE;
       const hitEntity = hit ? this.world.getBlockEntity(hit.x, hit.y, hit.z) : null;
+      const selected = this.getSelectedItem();
       if (entityInFront && entityInFront.entity.type === EntityType.VILLAGER) {
         this.onVillagerInteract?.(entityInFront.entity);
+        consumed = true;
+      } else if (selected?.type === ItemType.FLINT_AND_STEEL && hit && hitBlock === BlockType.OBSIDIAN) {
+        // Flint and steel lights a nether portal; orient the interior so the
+        // player can walk in from the side they are facing.
+        const axis = Math.abs(direction.z) > Math.abs(direction.x) ? 'x' : 'z';
+        this.ignitePortal(hit.x, hit.y, hit.z, axis);
         consumed = true;
       } else if (hit && isBlockEntity && hitEntity) {
         this.onBlockInteract?.(hit.x, hit.y, hit.z, hitBlock);
@@ -781,6 +805,14 @@ export class PlayerController {
       if (result.experience > 0) this.addExperience(result.experience);
       this.onMobKilled?.(type, result.drops, result.experience);
     }
+  }
+
+  /** Light a nether portal whose floor sits on the ground below the clicked
+   *  obsidian, so the interior is at walk-in height. */
+  private ignitePortal(x: number, y: number, z: number, axis: 'x' | 'z' = 'z'): void {
+    buildNetherPortal(this.world, x, y - 1, z, axis);
+    this.onBlockPlace?.(x, y + 1, z, BlockType.NETHER_PORTAL);
+    this.onInventoryChange?.();
   }
 
   /** Eat the selected food item when hunger is not full. */

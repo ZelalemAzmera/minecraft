@@ -101,6 +101,9 @@ export const TEXTURES = {
   NETHERRACK: 81,
   SOUL_SAND: 82,
   QUARTZ_BLOCK: 83,
+  NETHER_PORTAL: 84,
+  GRAVEL: 85,
+  OBSIDIAN: 86,
   // Missing texture
   MISSING: 255,
 } as const;
@@ -307,6 +310,20 @@ registerBlock({
   stackSize: 0,
   toolType: 'hand',
   toolLevel: 0,
+  onUpdate: (world, x, y, z) => {
+    // Water poured next to lava turns the lava into obsidian.
+    const neighbors = [
+      [x + 1, y, z], [x - 1, y, z],
+      [x, y + 1, z], [x, y - 1, z],
+      [x, y, z + 1], [x, y, z - 1],
+    ];
+    for (const [nx, ny, nz] of neighbors) {
+      if (world.getBlock(nx, ny, nz) === BlockType.LAVA) {
+        world.setBlock(nx, ny, nz, BlockType.OBSIDIAN);
+        return;
+      }
+    }
+  },
 });
 
 // LAVA
@@ -1273,6 +1290,67 @@ registerBlock({
   stackSize: 64,
   toolType: 'pickaxe',
   toolLevel: 1,
+});
+
+// NETHER PORTAL
+registerBlock({
+  id: BlockType.NETHER_PORTAL,
+  name: 'Nether Portal',
+  transparent: true,
+  solid: false,
+  hardness: -1, // unbreakable
+  blastResistance: -1,
+  luminosity: 10,
+  textureTop: TEXTURES.NETHER_PORTAL,
+  textureBottom: TEXTURES.NETHER_PORTAL,
+  textureSide: TEXTURES.NETHER_PORTAL,
+  isFlammable: false,
+  burnTime: 0,
+  stackSize: 0,
+  toolType: 'hand',
+  toolLevel: 0,
+});
+
+// GRAVEL
+registerBlock({
+  id: BlockType.GRAVEL,
+  name: 'Gravel',
+  transparent: false,
+  solid: true,
+  hardness: 0.6,
+  blastResistance: 0.6,
+  luminosity: 0,
+  textureTop: TEXTURES.GRAVEL,
+  textureBottom: TEXTURES.GRAVEL,
+  textureSide: TEXTURES.GRAVEL,
+  isFlammable: false,
+  burnTime: 0,
+  stackSize: 64,
+  toolType: 'shovel',
+  toolLevel: 0,
+  drops: [
+    { item: BlockType.GRAVEL, count: 1, chance: 0.65 },
+    { item: ItemType.FLINT, count: 1, chance: 0.35 },
+  ],
+});
+
+// OBSIDIAN
+registerBlock({
+  id: BlockType.OBSIDIAN,
+  name: 'Obsidian',
+  transparent: false,
+  solid: true,
+  hardness: 50, // very slow to break; diamond pickaxe required
+  blastResistance: 1200,
+  luminosity: 0,
+  textureTop: TEXTURES.OBSIDIAN,
+  textureBottom: TEXTURES.OBSIDIAN,
+  textureSide: TEXTURES.OBSIDIAN,
+  isFlammable: false,
+  burnTime: 0,
+  stackSize: 64,
+  toolType: 'pickaxe',
+  toolLevel: 4,
 });
 
 /** Get block definition by type */

@@ -94,6 +94,11 @@ export class MobRenderer {
         g.add(this.humanoid(0xc89a7a, 0x6b4a3a, 0x5a3a2a, 1.95, true));
         g.add(this.part(0.14, 0.22, 0.14, 0xb88868, 0, 1.6, -0.3));
         break;
+      case EntityType.MAGMA_CUBE:
+        g.add(this.part(0.8, 0.8, 0.8, 0xc85a10, 0, 0.4, 0));
+        g.add(this.part(0.52, 0.52, 0.52, 0xf8a020, 0, 0.44, 0));
+        g.add(this.part(0.3, 0.3, 0.3, 0x402008, 0, 0.5, 0));
+        break;
       case EntityType.BLAZE:
         g.add(this.part(0.55, 0.55, 0.55, 0xe8c030, 0, 1.1, 0));
         g.add(this.part(0.42, 0.42, 0.42, 0xf8e060, 0, 1.65, 0));

@@ -103,6 +103,9 @@ const ITEM_COLORS: Record<number, string> = {
   [BlockType.END_STONE_BRICKS]: '#d8d0a8',
   [BlockType.RED_SAND]: '#b86a3a',
   [BlockType.LAVA]: '#ff4a0a',
+  [BlockType.NETHER_PORTAL]: '#8a2be2',
+  [BlockType.GRAVEL]: '#8a8781',
+  [ItemType.FLINT]: '#3a3a3a',
 
   [ItemType.SHEARS]: '#c8c8d8',
   [ItemType.FISHING_ROD]: '#8b5a2b',

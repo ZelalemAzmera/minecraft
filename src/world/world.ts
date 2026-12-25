@@ -410,7 +410,11 @@ export class WorldManager implements World {
       }
       
       // Update neighbor chunks if on border
-      this.updateNeighborChunks(chunkPos, local.x, local.z);
+      this.updateNeighborChunks(chunkPos, local.x, local.y, local.z);
+      // Face visibility depends on the blocks above/below as well as across
+      // chunk borders. Rebuild the adjoining section when an edit touches its
+      // boundary so mining doesn't leave stale faces or reveal sky seams.
+      this.markAdjacentSectionsDirty(chunkPos, local.x, local.y, local.z);
 
       // Run block update logic (e.g. water next to lava turns it to obsidian).
       // The guard prevents recursive update chains from looping.
@@ -429,9 +433,28 @@ export class WorldManager implements World {
     
     return changed;
   }
+
+  private markAdjacentSectionsDirty(chunkPos: ChunkPos, localX: number, localY: number, localZ: number): void {
+    const sectionY = Math.floor(localY / 16);
+    const neighbors: Array<{ x: number; y: number; z: number }> = [];
+    if (localY % 16 === 0 && sectionY > 0) neighbors.push({ x: chunkPos.x, y: sectionY - 1, z: chunkPos.z });
+    if (localY % 16 === 15 && sectionY < CHUNK_HEIGHT / 16 - 1) neighbors.push({ x: chunkPos.x, y: sectionY + 1, z: chunkPos.z });
+    if (localX === 0) neighbors.push({ x: chunkPos.x - 1, y: sectionY, z: chunkPos.z });
+    if (localX === CHUNK_SIZE - 1) neighbors.push({ x: chunkPos.x + 1, y: sectionY, z: chunkPos.z });
+    if (localZ === 0) neighbors.push({ x: chunkPos.x, y: sectionY, z: chunkPos.z - 1 });
+    if (localZ === CHUNK_SIZE - 1) neighbors.push({ x: chunkPos.x, y: sectionY, z: chunkPos.z + 1 });
+    for (const pos of neighbors) {
+      const chunk = this.chunks.get(chunkKey({ x: pos.x, z: pos.z }));
+      const section = chunk?.getSection(pos.y);
+      if (section) {
+        section.meshDirty = true;
+        chunk!.dirty = true;
+      }
+    }
+  }
   
   /** Update neighbor chunks when block changes on border */
-  private updateNeighborChunks(chunkPos: ChunkPos, localX: number, localZ: number): void {
+  private updateNeighborChunks(chunkPos: ChunkPos, localX: number, localY: number, localZ: number): void {
     const neighbors: ChunkPos[] = [];
     
     if (localX === 0) neighbors.push({ x: chunkPos.x - 1, z: chunkPos.z });
@@ -442,7 +465,12 @@ export class WorldManager implements World {
     for (const neighbor of neighbors) {
       const key = chunkKey(neighbor);
       if (this.chunks.has(key)) {
-        this.chunks.get(key)!.dirty = true;
+        const neighborChunk = this.chunks.get(key)!;
+        const section = neighborChunk.getSection(Math.floor(localY / 16));
+        if (section) {
+          section.meshDirty = true;
+          neighborChunk.dirty = true;
+        }
       }
     }
   }

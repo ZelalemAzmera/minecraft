@@ -117,6 +117,21 @@ test('unloaded block reads are side-effect free', () => {
   assert.equal(world.getLoadedChunkCount(), 0);
 });
 
+test('block edits dirty the adjoining vertical section mesh', () => {
+  const world = new WorldManager({ seed: 27 });
+  const chunk = world.getChunk({ x: 0, z: 0 });
+  world.setBlock(8, 63, 8, BlockType.STONE);
+  world.setBlock(8, 64, 8, BlockType.STONE);
+  const lower = chunk.getSection(3)!;
+  const upper = chunk.getSection(4)!;
+  lower.meshDirty = false;
+  upper.meshDirty = false;
+  chunk.dirty = false;
+  world.setBlock(8, 64, 8, BlockType.AIR);
+  assert.equal(upper.meshDirty, true);
+  assert.equal(lower.meshDirty, true);
+});
+
 test('tool tiers and drops support early progression', () => {
   const world = new WorldManager({ seed: 11 });
   world.getChunk({ x: 0, z: 0 });

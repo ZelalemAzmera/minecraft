@@ -26,9 +26,9 @@ const PASSIVE_SPEED = 1.0;
 const SPAWN_INTERVAL = 60; // simulation ticks (3 seconds at 20 TPS)
 const MAX_HOSTILE = 8;
 const MAX_PASSIVE = 6;
-const MAX_ATTACKERS = 2; // hostiles allowed to chase/attack at once
+const MAX_ATTACKERS = 1; // prevent overlapping mobs from stun-locking a new player
 const RANDOM_SPAN = 20;
-const ATTACK_COOLDOWN_TICKS = 30;
+const ATTACK_COOLDOWN_TICKS = 60;
 const GRAVITY = 22;
 // Passive animals only spawn in bright daylight (not at dawn/dusk), while
 // hostiles spawn at night; both despawn when their window ends.

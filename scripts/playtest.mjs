@@ -6,7 +6,9 @@ import { runSaveScenario } from './save-scenario.mjs';
 import { runNetherScenario } from './nether-scenario.mjs';
 import { runEndScenario } from './end-scenario.mjs';
 
-const CDP_HTTP = 'http://localhost:9222';
+// Each scenario owns its own headless Chrome (see test-e2e.mjs); the port is
+// passed through so concurrent runs never share (and corrupt) one browser.
+const CDP_HTTP = `http://localhost:${process.env.CDP_PORT || 9222}`;
 // The prefilled hotbar loadout exists only for the regression suite; survival
 // must always start from the normal empty-inventory URL. `fresh=1` makes every
 // scenario start from a clean world instead of auto-loading a stored save.

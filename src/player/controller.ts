@@ -685,8 +685,7 @@ export class PlayerController {
       for (let y = horizontalMinY; y <= horizontalMaxY; y++) {
         for (let z = minZ; z <= maxZ; z++) {
           const block = this.world.getBlock(maxX, y, z);
-          if (block !== BlockType.AIR && isSolidBlock(block) &&
-              previousPosition.x + radius <= maxX + 1e-6 && this.state.position.x + radius > maxX) {
+          if (block !== BlockType.AIR && isSolidBlock(block) && this.state.position.x + radius > maxX) {
             this.state.position.x = maxX - radius;
             this.state.velocity.x = 0;
           }
@@ -696,8 +695,7 @@ export class PlayerController {
       for (let y = horizontalMinY; y <= horizontalMaxY; y++) {
         for (let z = minZ; z <= maxZ; z++) {
           const block = this.world.getBlock(minX, y, z);
-          if (block !== BlockType.AIR && isSolidBlock(block) &&
-              previousPosition.x - radius >= minX + 1 - 1e-6 && this.state.position.x - radius < minX + 1) {
+          if (block !== BlockType.AIR && isSolidBlock(block) && this.state.position.x - radius < minX + 1) {
             this.state.position.x = minX + 1 + radius;
             this.state.velocity.x = 0;
           }
@@ -714,8 +712,7 @@ export class PlayerController {
       for (let y = horizontalMinY; y <= horizontalMaxY; y++) {
         for (let x = zMinX; x <= zMaxX; x++) {
           const block = this.world.getBlock(x, y, maxZ);
-          if (block !== BlockType.AIR && isSolidBlock(block) &&
-              previousPosition.z + radius <= maxZ + 1e-6 && this.state.position.z + radius > maxZ) {
+          if (block !== BlockType.AIR && isSolidBlock(block) && this.state.position.z + radius > maxZ) {
             this.state.position.z = maxZ - radius;
             this.state.velocity.z = 0;
           }
@@ -725,8 +722,7 @@ export class PlayerController {
       for (let y = horizontalMinY; y <= horizontalMaxY; y++) {
         for (let x = zMinX; x <= zMaxX; x++) {
           const block = this.world.getBlock(x, y, minZ);
-          if (block !== BlockType.AIR && isSolidBlock(block) &&
-              previousPosition.z - radius >= minZ + 1 - 1e-6 && this.state.position.z - radius < minZ + 1) {
+          if (block !== BlockType.AIR && isSolidBlock(block) && this.state.position.z - radius < minZ + 1) {
             this.state.position.z = minZ + 1 + radius;
             this.state.velocity.z = 0;
           }

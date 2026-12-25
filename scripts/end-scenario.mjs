@@ -176,7 +176,9 @@ export async function runEndScenario({ report, cdp, evaluate, screenshot, sendKe
       }
     }
   }
-  record('end-travel-trace', { travelTrace, interiorCenter, frameScan });
+  // Diagnostic step: kept out of `required`, but report an honest criterion
+  // (the walk-in crossed the portal threshold) instead of a permanent false.
+  record('end-travel-trace', { travelTrace, interiorCenter, frameScan, passed: travel.ok });
   if (travel.ok) {
     arrived = await evaluate(`(() => {
       const p = game.player.getState().position;

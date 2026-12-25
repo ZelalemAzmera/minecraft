@@ -152,10 +152,10 @@ export function getMobExperience(type: EntityType): number {
 
 export const MOB_ATTACK_DAMAGE: Partial<Record<EntityType, number>> = {
   [EntityType.ENDER_DRAGON]: 6,
-  [EntityType.ZOMBIE]: 2,
-  [EntityType.SKELETON]: 2,
-  [EntityType.CREEPER]: 3,
-  [EntityType.SPIDER]: 2,
+  [EntityType.ZOMBIE]: 1,
+  [EntityType.SKELETON]: 1,
+  [EntityType.CREEPER]: 2,
+  [EntityType.SPIDER]: 1,
   [EntityType.ENDERMAN]: 4,
   [EntityType.WITHER_SKELETON]: 4,
   [EntityType.BLAZE]: 3,

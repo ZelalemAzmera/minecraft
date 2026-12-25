@@ -58,3 +58,35 @@ test('survival W/S follow the camera and a wall stops only forward motion', () =
     `S did not move away from the wall: ${forwardPosition.z} -> ${backwardPosition.z}`);
   assert.ok(Math.abs(backwardPosition.x - 8.5) < 1e-6, `backward sideways ejection: ${backwardPosition.x}`);
 });
+
+test('solid walls stop movement even when the player starts slightly overlapped', () => {
+  const listeners = new Map<string, Function>();
+  const canvas = {
+    id: 'game-canvas',
+    addEventListener(type: string, listener: Function) { listeners.set(type, listener); },
+    focus() {},
+    requestPointerLock() { return Promise.resolve(); },
+  };
+  (globalThis as any).document = {
+    activeElement: canvas,
+    pointerLockElement: null,
+    addEventListener() {},
+    getElementById() { return null; },
+  };
+  const world = new WorldManager({ seed: 21 });
+  world.getChunk({ x: 0, z: 0 });
+  for (let x = 4; x <= 10; x++) {
+    for (let z = 4; z <= 10; z++) {
+      for (let y = 76; y <= 80; y++) world.setBlock(x, y, z, BlockType.AIR);
+      world.setBlock(x, 75, z, BlockType.STONE);
+    }
+  }
+  for (let y = 76; y <= 78; y++) world.setBlock(9, y, 8, BlockType.STONE);
+  const player = new PlayerController(world, new THREE.PerspectiveCamera(), { domElement: canvas } as any, {
+    position: { x: 8.75, y: 76, z: 8.5 },
+    velocity: { x: 0, y: 0, z: 0 },
+  });
+  (player as any).input.right = true;
+  for (let tick = 0; tick < 20; tick++) player.update(0.05);
+  assert.ok(player.getState().position.x <= 8.70001, `passed through wall: ${player.getState().position.x}`);
+});

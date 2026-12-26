@@ -20,6 +20,13 @@ import { getItemIconColor } from './ui/itemIcons';
 import { NETHER_START, NETHER_LAVA_LEVEL, travelToPortal } from './world/nether';
 import { END_CENTER_X, END_CENTER_Z, END_START, travelToEndPortal } from './world/end';
 import { worldToChunkPos } from './world/chunk';
+import { inject } from '@vercel/analytics';
+import { injectSpeedInsights } from '@vercel/speed-insights';
+
+// Vercel Web Analytics + Speed Insights (collect page views and real-user
+// performance data on Vercel deployments; harmless no-ops elsewhere).
+inject();
+injectSpeedInsights();
 
 const SIMULATION_STEP = 1 / 20;
 const MAX_SIMULATION_STEPS = 5;

@@ -4,6 +4,7 @@ import { Chunk, ChunkSection, SECTION_SIZE, chunkKey } from '../world/chunk';
 import type { WorldManager } from '../world/world';
 import { getBlockDefinition, isTransparentBlock, TEXTURES, BLOCK_DEFINITIONS } from '../world/blocks';
 import { getSnowLayerHeight } from '../world/surfaces';
+import { LOCAL_MINECRAFT_TEXTURES } from './minecraftTextures';
 
 const ATLAS_TILES = 16;
 const TILE_SIZE = 16;
@@ -44,6 +45,7 @@ export class BlockRenderer {
     this.scene = scene;
     this.camera = camera;
     this.textureAtlas = this.generateTextureAtlas();
+    if (import.meta.env.DEV) this.loadLocalMinecraftTextures();
     this.materials = {
       // Opaque terrain must stay in the opaque pass. Putting every stone/dirt
       // face in the transparent pass sorts whole chunk meshes by their centres
@@ -55,6 +57,28 @@ export class BlockRenderer {
       translucent: new THREE.MeshBasicMaterial({ map: this.textureAtlas, vertexColors: true, side: THREE.DoubleSide, transparent: true, opacity: 0.68, depthWrite: false }),
     };
     this.highlightMaterial = new THREE.LineBasicMaterial({ color: 0x111111, transparent: true, opacity: 0.9, depthWrite: false });
+  }
+
+  /** Replace mapped fallback tiles with the first square frame from the local resource pack in dev mode. */
+  private loadLocalMinecraftTextures(): void {
+    const canvas = this.textureAtlas.image as HTMLCanvasElement;
+    const context = canvas.getContext('2d');
+    if (!context) return;
+
+    for (const [rawTile, path] of Object.entries(LOCAL_MINECRAFT_TEXTURES)) {
+      const tile = Number(rawTile);
+      const image = new Image();
+      image.onload = () => {
+        const x = (tile % ATLAS_TILES) * TILE_SIZE;
+        const y = Math.floor(tile / ATLAS_TILES) * TILE_SIZE;
+        context.clearRect(x, y, TILE_SIZE, TILE_SIZE);
+        context.imageSmoothingEnabled = false;
+        const frameSize = Math.min(image.naturalWidth, image.naturalHeight);
+        context.drawImage(image, 0, 0, frameSize, frameSize, x, y, TILE_SIZE, TILE_SIZE);
+        this.textureAtlas.needsUpdate = true;
+      };
+      image.src = `/local-minecraft-textures/${path}.png`;
+    }
   }
 
   private generateTextureAtlas(): THREE.CanvasTexture {

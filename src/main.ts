@@ -152,13 +152,28 @@ private blockEntityOpen: boolean = false;
   
   /** Initialize Three.js */
   private initThreeJS(): void {
-    // Renderer
-    this.renderer = new THREE.WebGLRenderer({
-      canvas: this.canvas,
-      antialias: false,
-      alpha: false,
-      powerPreference: 'high-performance',
-    });
+    // Let the browser choose the GPU first. A forced high-performance adapter
+    // can fail on laptops, remote desktops and browsers with hybrid graphics.
+    try {
+      this.renderer = new THREE.WebGLRenderer({
+        canvas: this.canvas,
+        antialias: false,
+        alpha: false,
+        powerPreference: 'default',
+      });
+    } catch (defaultError) {
+      // Some browser/driver combinations expose only the low-power adapter.
+      try {
+        this.renderer = new THREE.WebGLRenderer({
+          canvas: this.canvas,
+          antialias: false,
+          alpha: false,
+          powerPreference: 'low-power',
+        });
+      } catch {
+        throw defaultError;
+      }
+    }
     this.renderer.setSize(window.innerWidth, window.innerHeight);
     this.renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
     this.renderer.shadowMap.enabled = false; // Disable for performance
@@ -405,7 +420,7 @@ private blockEntityOpen: boolean = false;
       if (locked) {
         this.everHadPointerLock = true;
         this.expectedPointerUnlock = false;
-        document.getElementById('play-hint')?.classList.add('hidden');
+        if (this.worldReady) document.getElementById('play-hint')?.classList.add('hidden');
         return;
       }
       const expected = this.expectedPointerUnlock;
@@ -438,6 +453,12 @@ private blockEntityOpen: boolean = false;
   /** Start game loop */
   private start(): void {
     this.isRunning = true;
+    showStartupHint('Loading world…', 'Preparing nearby terrain');
+    // Pointer lock can be denied in embedded browsers. Keep a click-to-focus
+    // path available there, but do not let an early click hide the loading UI.
+    this.canvas.addEventListener('click', () => {
+      if (this.worldReady) document.getElementById('play-hint')?.classList.add('hidden');
+    });
     
     // Initialize world asynchronously
     this.world.initialize().then(() => {
@@ -461,6 +482,11 @@ private blockEntityOpen: boolean = false;
       this.worldReady = true;
       this.lastAutosaveAt = performance.now();
       this.updateHUD();
+      if (document.pointerLockElement === this.canvas) {
+        document.getElementById('play-hint')?.classList.add('hidden');
+      } else {
+        showStartupHint('Click to play', '', true);
+      }
       
       // Force first frame to have small deltaTime
       this.clock.getDelta(); // Reset deltaTime
@@ -468,6 +494,7 @@ private blockEntityOpen: boolean = false;
       this.animate();
     }).catch(err => {
       console.error('World initialization failed:', err);
+      showStartupHint('World failed to load', 'Reload the page to try again');
     });
   }
   
@@ -1084,6 +1111,19 @@ private blockEntityOpen: boolean = false;
 /** Initialize game when DOM is ready */
 let game: Game | null = null;
 
+function showStartupHint(title: string, status: string, showControls = false): void {
+  const hint = document.getElementById('play-hint');
+  const titleElement = document.getElementById('play-hint-title');
+  const statusElement = document.getElementById('play-hint-status');
+  const controls = document.getElementById('play-controls') as HTMLElement | null;
+  if (!hint || !titleElement || !statusElement || !controls) return;
+  titleElement.textContent = title;
+  statusElement.textContent = status;
+  statusElement.hidden = !status;
+  controls.hidden = !showControls;
+  hint.classList.remove('hidden');
+}
+
 export function initGame(): void {
   const canvas = document.getElementById('game-canvas') as HTMLCanvasElement;
   if (!canvas) {
@@ -1091,7 +1131,18 @@ export function initGame(): void {
     return;
   }
   
-  game = new Game(canvas);
+  try {
+    game = new Game(canvas);
+  } catch (error) {
+    console.error('Game startup failed:', error);
+    const detail = error instanceof Error ? error.message : String(error);
+    if (/WebGLRenderer: Error creating WebGL context/i.test(detail)) {
+      showStartupHint('WebGL is unavailable', 'Enable Chrome graphics acceleration, relaunch Chrome, then reload this page');
+    } else {
+      showStartupHint('Game could not start', detail.slice(0, 140) || 'Check the browser console');
+    }
+    return;
+  }
   
   // Expose for debugging
   (window as any).game = game;

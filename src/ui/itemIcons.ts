@@ -1,5 +1,100 @@
 import { BlockType, ItemType } from '../types';
 
+const BLOCK_ICON_TEXTURES: Partial<Record<BlockType, string>> = {
+  [BlockType.GRASS]: 'block/grass_block_top',
+  [BlockType.WOOD_PLANKS]: 'block/oak_planks',
+  [BlockType.WOOD_LOG]: 'block/oak_log',
+  [BlockType.LEAVES]: 'block/oak_leaves',
+  [BlockType.WATER]: 'item/water_bucket',
+  [BlockType.CRAFTING_TABLE]: 'block/crafting_table_front',
+  [BlockType.FURNACE]: 'block/furnace_front',
+  [BlockType.CHEST]: 'entity/chest/normal',
+  [BlockType.REDSTONE_WIRE]: 'block/redstone_dust_dot',
+  [BlockType.PISTON]: 'block/piston_top',
+  [BlockType.STICKY_PISTON]: 'block/piston_top_sticky',
+  [BlockType.OBSERVER]: 'block/observer_front',
+  [BlockType.DISPENSER]: 'block/dispenser_front',
+  [BlockType.DROPPER]: 'block/dropper_front',
+  [BlockType.HOPPER]: 'block/hopper_outside',
+  [BlockType.BUTTON]: 'block/stone',
+  [BlockType.PRESSURE_PLATE]: 'block/stone',
+  [BlockType.STRING]: 'block/cobweb',
+  [BlockType.TNT]: 'block/tnt_side',
+  [BlockType.ENCHANTING_TABLE]: 'block/enchanting_table_side',
+  [BlockType.CAULDRON]: 'block/cauldron_side',
+  [BlockType.END_PORTAL_FRAME]: 'block/end_portal_frame_top',
+  [BlockType.END_PORTAL]: 'entity/end_portal/end_portal',
+  [BlockType.QUARTZ_ORE]: 'block/nether_quartz_ore',
+  [BlockType.QUARTZ_BLOCK]: 'block/quartz_block_side',
+  [BlockType.FENCE]: 'block/oak_planks',
+  [BlockType.FENCE_GATE]: 'block/oak_planks',
+  [BlockType.OAK_DOOR]: 'block/oak_door_bottom',
+  [BlockType.TRAPDOOR]: 'block/oak_trapdoor',
+  [BlockType.PRESSURE_PLATE_WOOD]: 'block/oak_planks',
+  [BlockType.MUSHROOM_STEW]: 'item/mushroom_stew',
+  [BlockType.BOWL]: 'item/bowl',
+  [BlockType.BREAD]: 'item/bread',
+  [BlockType.CAKE]: 'item/cake',
+  [BlockType.COOKIE]: 'item/cookie',
+  [BlockType.GOLDEN_APPLE]: 'item/golden_apple',
+  [BlockType.ENCHANTED_GOLDEN_APPLE]: 'item/golden_apple',
+  [BlockType.DAYLIGHT_SENSOR]: 'block/daylight_detector_top',
+  [BlockType.TRAPPED_CHEST]: 'entity/chest/normal',
+  [BlockType.JUKEBOX]: 'block/jukebox_side',
+  [BlockType.ENDER_CHEST]: 'block/obsidian',
+  [BlockType.GLASS_PANE]: 'block/glass',
+  [BlockType.HAY_BLOCK]: 'block/hay_block_side',
+  [BlockType.LAVA]: 'item/lava_bucket',
+};
+
+const ITEM_ICON_TEXTURES: Partial<Record<ItemType, string>> = {
+  [ItemType.CROSSBOW]: 'item/crossbow_standby',
+  [ItemType.ANCIENT_DEBRIS]: 'block/ancient_debris_side',
+  [ItemType.EYE_OF_ENDER]: 'item/ender_eye',
+  [ItemType.ENCHANTED_GOLDEN_APPLE]: 'item/golden_apple',
+  [ItemType.RAW_BEEF]: 'item/beef',
+  [ItemType.RAW_PORKCHOP]: 'item/porkchop',
+  [ItemType.RAW_CHICKEN]: 'item/chicken',
+  [ItemType.RAW_MUTTON]: 'item/mutton',
+  [ItemType.RAW_RABBIT]: 'item/rabbit',
+  [ItemType.RAW_COD]: 'item/cod',
+  [ItemType.RAW_SALMON]: 'item/salmon',
+  [ItemType.GOLD_HELMET]: 'item/golden_helmet',
+  [ItemType.GOLD_CHESTPLATE]: 'item/golden_chestplate',
+  [ItemType.GOLD_LEGGINGS]: 'item/golden_leggings',
+  [ItemType.GOLD_BOOTS]: 'item/golden_boots',
+  [ItemType.TURTLE_SHELL]: 'item/turtle_helmet',
+  [ItemType.BOOK_AND_QUILL]: 'item/writable_book',
+  [ItemType.COMPASS]: 'item/compass_00',
+  [ItemType.CLOCK]: 'item/clock_00',
+  [ItemType.BOAT]: 'item/oak_boat',
+  [ItemType.COMMAND_BLOCK]: 'block/command_block_front',
+  [ItemType.STRUCTURE_BLOCK]: 'block/structure_block',
+  [ItemType.DEBUG_STICK]: 'item/stick',
+  [ItemType.RED_MUSHROOM]: 'block/red_mushroom',
+  [ItemType.BROWN_MUSHROOM]: 'block/brown_mushroom',
+  [ItemType.NETHER_QUARTZ]: 'item/quartz',
+  [ItemType.GOLD_BLOCK]: 'block/gold_block',
+  [ItemType.IRON_BLOCK]: 'block/iron_block',
+  [ItemType.DIAMOND_BLOCK]: 'block/diamond_block',
+  [ItemType.EMERALD_BLOCK]: 'block/emerald_block',
+  [ItemType.NETHERITE_BLOCK_ITEM]: 'block/netherite_block',
+  [ItemType.REDSTONE_TORCH]: 'block/redstone_torch',
+  [ItemType.OBSIDIAN]: 'block/obsidian',
+  [ItemType.WOOD_SLAB]: 'block/oak_planks',
+};
+
+function getLocalMinecraftIconPath(type: number): string | null {
+  if (!import.meta.env?.DEV) return null;
+  if (type > BlockType.AIR && type <= BlockType.GRAVEL) {
+    const blockName = BlockType[type] as keyof typeof BlockType | undefined;
+    return BLOCK_ICON_TEXTURES[type as BlockType] ?? (blockName ? `block/${String(blockName).toLowerCase()}` : null);
+  }
+  if (type === ItemType.SHIELD) return null;
+  const itemName = ItemType[type] as keyof typeof ItemType | undefined;
+  return ITEM_ICON_TEXTURES[type as ItemType] ?? (itemName ? `item/${String(itemName).toLowerCase()}` : null);
+}
+
 /**
  * Flat colors for inventory/HUD item icons. Kept in one place so the HUD,
  * inventory screen and block-entity screens (furnace/chest) always agree.
@@ -268,6 +363,9 @@ function shadeColor(color: string, amount: number): string {
 
 /** Draw a compact original pixel icon from the item's palette color and type. */
 export function getItemIcon(type: number, angle: number = 45): string {
+  const localTexturePath = getLocalMinecraftIconPath(type);
+  if (localTexturePath) return `url("/local-minecraft-textures/${localTexturePath}.png")`;
+
   const color = getItemIconColor(type);
   if (color === 'transparent') {
     return `linear-gradient(${angle}deg, transparent 0%, transparent 100%)`;

@@ -1,4 +1,4 @@
-/** Original, lightweight procedural sound effects using the Web Audio API. */
+/** Local Minecraft sound effects in development, with lightweight procedural fallbacks. */
 import { BlockType } from './types';
 
 export type SfxName = 'break' | 'place' | 'hurt' | 'step' | 'portal' | 'craft' | 'eat';
@@ -26,6 +26,11 @@ export function getBlockSoundMaterial(type: number): Material | null {
 }
 
 let context: AudioContext | null = null;
+type SoundOption = string | { name: string; pitch?: number; volume?: number; type?: string };
+type SoundDefinition = { sounds?: SoundOption[] };
+type SoundDefinitions = Record<string, SoundDefinition>;
+let soundDefinitions: Promise<SoundDefinitions | null> | null = null;
+const decodedSounds = new Map<string, Promise<AudioBuffer | null>>();
 
 /** Audio is initialized only after a user gesture to satisfy browser policies. */
 export function initAudio(): void {
@@ -33,9 +38,77 @@ export function initAudio(): void {
   try {
     const Ctor = window.AudioContext ?? (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
     if (Ctor) context = new Ctor();
+    if (context && import.meta.env?.DEV) void getSoundDefinitions();
   } catch {
     context = null;
   }
+}
+
+function getSoundDefinitions(): Promise<SoundDefinitions | null> {
+  if (!soundDefinitions) {
+    soundDefinitions = fetch('/local-minecraft-sounds/sounds.json')
+      .then(async response => response.ok ? await response.json() as SoundDefinitions : null)
+      .catch(() => null);
+  }
+  return soundDefinitions;
+}
+
+function soundEventFor(name: SfxName, material: Material | null): string {
+  if (name === 'break' || name === 'place' || name === 'step') {
+    const group = material === 'earth' ? 'grass' : material ?? 'stone';
+    return `block.${group}.${name}`;
+  }
+  if (name === 'hurt') return 'entity.player.hurt';
+  if (name === 'portal') return 'block.portal.travel';
+  if (name === 'craft') return 'ui.button.click';
+  return 'entity.generic.eat';
+}
+
+async function getDecodedSound(name: string): Promise<AudioBuffer | null> {
+  if (!context) return null;
+  const cleanName = name.replace(/^minecraft:/, '').replace(/^sounds\//, '').replace(/\.ogg$/, '');
+  let pending = decodedSounds.get(cleanName);
+  if (!pending) {
+    pending = fetch(`/local-minecraft-sounds/sounds/${cleanName}.ogg`)
+      .then(async response => response.ok ? await context!.decodeAudioData(await response.arrayBuffer()) : null)
+      .catch(() => null);
+    decodedSounds.set(cleanName, pending);
+  }
+  return pending;
+}
+
+function playLocalSfx(eventName: string, fallback: () => void): void {
+  void (async () => {
+    try {
+      const definitions = await getSoundDefinitions();
+      const options = definitions?.[eventName]?.sounds;
+      if (!options?.length || !context) {
+        fallback();
+        return;
+      }
+      const selected = options[Math.floor(Math.random() * options.length)];
+      const option = typeof selected === 'string' ? { name: selected } : selected;
+      if (option.type === 'event') {
+        fallback();
+        return;
+      }
+      const buffer = await getDecodedSound(option.name);
+      if (!buffer || !context) {
+        fallback();
+        return;
+      }
+      if (context.state === 'suspended') void context.resume();
+      const source = context.createBufferSource();
+      const gain = context.createGain();
+      source.buffer = buffer;
+      source.playbackRate.value = option.pitch ?? 1;
+      gain.gain.value = 0.12 * (option.volume ?? 1);
+      source.connect(gain).connect(context.destination);
+      source.start();
+    } catch {
+      fallback();
+    }
+  })();
 }
 
 function tone(frequency: number, endFrequency: number, duration: number, shape: OscillatorType, volume: number, offset = 0): void {
@@ -71,12 +144,8 @@ function softNoise(duration: number, volume: number, cutoff: number): void {
   source.start();
 }
 
-/** Play a short material-tinted effect without loading any audio files. */
-export function playSfx(name: SfxName, blockType?: BlockType | number): void {
+function playProceduralSfx(name: SfxName, material: Material | null): void {
   if (!context) return;
-  if (context.state === 'suspended') void context.resume();
-  const material = blockType === undefined ? 'stone' : getBlockSoundMaterial(blockType);
-  if ((name === 'break' || name === 'place' || name === 'step') && material === null) return;
   const pitchByMaterial: Record<Material, number> = { earth: 0.8, stone: 1, wood: 1.35, sand: 0.9, glass: 1.7, metal: 1.5 };
   const pitch = pitchByMaterial[material ?? 'stone'] * (0.94 + Math.random() * 0.12);
 
@@ -111,4 +180,15 @@ export function playSfx(name: SfxName, blockType?: BlockType | number): void {
       tone(245, 195, 0.08, 'triangle', 0.024);
       break;
   }
+}
+
+/** Play a sound event from the local resource pack when available; otherwise use the generated fallback. */
+export function playSfx(name: SfxName, blockType?: BlockType | number): void {
+  if (!context) return;
+  if (context.state === 'suspended') void context.resume();
+  const material = blockType === undefined ? 'stone' : getBlockSoundMaterial(blockType);
+  if ((name === 'break' || name === 'place' || name === 'step') && material === null) return;
+  const fallback = () => playProceduralSfx(name, material);
+  if (import.meta.env?.DEV) playLocalSfx(soundEventFor(name, material), fallback);
+  else fallback();
 }

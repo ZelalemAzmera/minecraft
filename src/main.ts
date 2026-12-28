@@ -20,13 +20,7 @@ import { getItemIconColor } from './ui/itemIcons';
 import { NETHER_START, NETHER_LAVA_LEVEL, travelToPortal } from './world/nether';
 import { END_CENTER_X, END_CENTER_Z, END_START, travelToEndPortal } from './world/end';
 import { worldToChunkPos } from './world/chunk';
-import { inject } from '@vercel/analytics';
-import { injectSpeedInsights } from '@vercel/speed-insights';
-
-// Vercel Web Analytics + Speed Insights (collect page views and real-user
-// performance data on Vercel deployments; harmless no-ops elsewhere).
-inject();
-injectSpeedInsights();
+import { getBlockDefinition, isSolidBlock } from './world/blocks';
 
 const SIMULATION_STEP = 1 / 20;
 const MAX_SIMULATION_STEPS = 5;
@@ -380,21 +374,19 @@ private blockEntityOpen: boolean = false;
           this.debugMode = !this.debugMode;
           toggleDebugOverlay(this.hudContainer, this.debugMode);
           break;
-        case 'f5':
-        case 'F5':
-          // Toggle perspective (not implemented)
-          break;
         case 'f11':
         case 'F11':
           e.preventDefault();
           this.toggleFullscreen();
           break;
-        case 't':
-        case 'T':
-          // Chat (not fully implemented)
-          break;
-        case '/':
-          // Commands (not implemented)
+        case 'g':
+        case 'G':
+          if (!e.repeat && !this.isPaused) {
+            const nextMode = this.player.getState().gamemode === GameMode.CREATIVE ? GameMode.SURVIVAL : GameMode.CREATIVE;
+            this.player.setGameMode(nextMode);
+            addChatMessage(this.hudContainer, `Mode: ${nextMode === GameMode.CREATIVE ? 'Creative' : 'Survival'}`, 'system');
+            this.updateHUD();
+          }
           break;
         case '1': case '2': case '3': case '4': case '5':
         case '6': case '7': case '8': case '9':
@@ -517,6 +509,12 @@ private blockEntityOpen: boolean = false;
     
     // Keep an open block-entity UI (e.g. furnace progress) live between ticks.
     if (this.blockEntityUI) this.blockEntityUI.update();
+
+    // Physics runs at a fixed 20 Hz. Blend the camera toward the next tick so
+    // movement and walk bobbing stay smooth at the browser's render rate.
+    this.player.interpolateCamera(this.isPaused || uiOpen
+      ? 1
+      : this.simulationAccumulator / SIMULATION_STEP);
     
     // Render block meshes
     this.blockRenderer.render(elapsedTime);
@@ -701,6 +699,15 @@ private blockEntityOpen: boolean = false;
     const hit = this.world.raycast(origin, direction, 5);
     if (hit) this.blockRenderer.showHighlight(hit, hit.face as FaceDirection);
     else this.blockRenderer.hideHighlight();
+
+    const selected = this.player.getSelectedItem();
+    const definition = selected ? getBlockDefinition(selected.type as BlockType) : undefined;
+    const placement = selected && definition?.solid ? this.world.getPlacePosition(origin, direction, 5) : null;
+    if (placement && !isSolidBlock(this.world.getBlock(placement.x, placement.y, placement.z))) {
+      this.blockRenderer.showPlacementPreview(placement);
+    } else {
+      this.blockRenderer.hidePlacementPreview();
+    }
   }
 
   /** Update chunk meshes */

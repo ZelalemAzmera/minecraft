@@ -150,13 +150,14 @@ export function getMobExperience(type: EntityType): number {
   }
 }
 
+// Vanilla 26.4.1 attack damage, read from entity createAttributes() bytecode.
 export const MOB_ATTACK_DAMAGE: Partial<Record<EntityType, number>> = {
   [EntityType.ENDER_DRAGON]: 6,
-  [EntityType.ZOMBIE]: 1,
-  [EntityType.SKELETON]: 1,
+  [EntityType.ZOMBIE]: 3,
+  [EntityType.SKELETON]: 2,
   [EntityType.CREEPER]: 2,
-  [EntityType.SPIDER]: 1,
-  [EntityType.ENDERMAN]: 4,
+  [EntityType.SPIDER]: 2,
+  [EntityType.ENDERMAN]: 7,
   [EntityType.WITHER_SKELETON]: 4,
-  [EntityType.BLAZE]: 3,
+  [EntityType.BLAZE]: 6,
 };

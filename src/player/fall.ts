@@ -12,8 +12,8 @@ export class FallTracker {
   private distance = 0;
   private falling = false;
 
-  /** Call every tick with vertical velocity and grounded state. */
-  update(velocityY: number, isGrounded: boolean): void {
+  /** Call with vertical speed in blocks/second and elapsed seconds. */
+  update(velocityY: number, isGrounded: boolean, deltaTime = 0.05): void {
     if (isGrounded) {
       const landed = this.distance;
       this.distance = 0;
@@ -22,7 +22,7 @@ export class FallTracker {
       return;
     }
     if (velocityY < 0) this.falling = true;
-    if (this.falling) this.distance += -velocityY * 0.05;
+    if (this.falling) this.distance += Math.max(0, -velocityY) * Math.max(0, deltaTime);
   }
 
   private lastLanded = 0;

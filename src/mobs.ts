@@ -15,10 +15,13 @@ export interface MobDamageResult {
   experience: number;
 }
 
+// Vanilla 26.4.1 max health, read from entity createAttributes() bytecode.
 const MOB_HEALTH: Partial<Record<EntityType, number>> = {
   [EntityType.ZOMBIE]: 20, [EntityType.SKELETON]: 20, [EntityType.CREEPER]: 20,
-  [EntityType.SPIDER]: 16, [EntityType.COW]: 10, [EntityType.PIG]: 10,
-  [EntityType.SHEEP]: 8, [EntityType.CHICKEN]: 4, [EntityType.ENDER_DRAGON]: 200,
+  [EntityType.SPIDER]: 16, [EntityType.ENDERMAN]: 40, [EntityType.WITHER_SKELETON]: 20,
+  [EntityType.BLAZE]: 20, [EntityType.VILLAGER]: 20, [EntityType.COW]: 10,
+  [EntityType.PIG]: 10, [EntityType.SHEEP]: 8, [EntityType.CHICKEN]: 4,
+  [EntityType.ENDER_DRAGON]: 200,
 };
 const ATTACK_RANGE = 1.6;
 const HOSTILE_SPEED = 2.0;

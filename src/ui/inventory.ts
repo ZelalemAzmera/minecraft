@@ -6,13 +6,13 @@ import { getItemIcon } from './itemIcons';
 /** Simplified crafting recipe format using arrays */
 export interface SimpleRecipe {
   id: string;
-  pattern: string[]; // 3x3 grid with single-char keys
+  pattern: string[]; // Shaped recipe pattern, from 1x1 through 3x3
   keys: Record<string, BlockType | ItemType>; // key -> item type
   result: ItemStack;
 }
 
-/** Crafting recipes - simplified format to avoid duplicate keys */
-export const CRAFTING_RECIPES: SimpleRecipe[] = [
+/** The game's original workbench recipes. */
+const LEGACY_RECIPES: SimpleRecipe[] = [
   // Planks
   {
     id: 'planks_oak',
@@ -563,15 +563,14 @@ export const CRAFTING_RECIPES: SimpleRecipe[] = [
   },
 ];
 
+export const CRAFTING_RECIPES: SimpleRecipe[] = LEGACY_RECIPES;
+
 /** Inventory UI */
 export class InventoryUI {
+  private readonly craftingSize = 2;
   private container: HTMLElement;
   private inventory: Inventory;
-  private craftingGrid: (ItemStack | null)[][] = [
-    [null, null, null],
-    [null, null, null],
-    [null, null, null],
-  ];
+  private craftingGrid: (ItemStack | null)[][] = [[null, null], [null, null]];
   private craftingResult: ItemStack | null = null;
   private draggedItem: ItemStack | null = null;
   private dragSource: { type: 'inventory' | 'crafting' | 'result'; index: number } | null = null;
@@ -588,6 +587,9 @@ export class InventoryUI {
   
   /** Create inventory DOM element */
   private createInventoryElement(): HTMLElement {
+    const slotSize = Math.max(26, Math.min(40, Math.floor((window.innerWidth - 84) / 9)));
+    const craftSlotSize = Math.max(32, Math.min(44, slotSize + 4));
+    const iconSize = Math.min(32, slotSize - 8);
     const overlay = document.createElement('div');
     overlay.id = 'inventory-overlay';
     overlay.style.cssText = `
@@ -596,10 +598,12 @@ export class InventoryUI {
       left: 0;
       width: 100%;
       height: 100%;
+      box-sizing: border-box;
       background: rgba(0, 0, 0, 0.7);
       display: flex;
       align-items: center;
       justify-content: center;
+      padding: 8px;
       z-index: 200;
       font-family: 'Minecraft', 'Minecraftia', monospace;
     `;
@@ -613,7 +617,12 @@ export class InventoryUI {
       display: flex;
       flex-direction: column;
       gap: 16px;
-      min-width: 600px;
+      width: max-content;
+      max-width: calc(100vw - 16px);
+      max-height: calc(100vh - 16px);
+      min-width: 0;
+      box-sizing: border-box;
+      overflow: auto;
       box-shadow: 0 0 30px rgba(0,0,0,0.8);
     `;
     
@@ -633,7 +642,63 @@ export class InventoryUI {
     content.style.cssText = `
       display: flex;
       gap: 16px;
+      flex-wrap: wrap;
+      justify-content: center;
     `;
+
+    // Recipe book sits beside the hand-crafting grid like the vanilla screen.
+    const recipeBook = document.createElement('div');
+    recipeBook.id = 'recipe-book';
+    recipeBook.setAttribute('aria-label', 'Recipe book');
+    recipeBook.style.cssText = `
+      display: none;
+      align-content: start;
+      grid-template-columns: repeat(4, 38px);
+      gap: 4px;
+      width: max-content;
+      max-height: 220px;
+      overflow-y: auto;
+      padding: 8px;
+      background: #c6c6c6;
+      border: 2px solid #555;
+      box-shadow: inset 2px 2px #fff, inset -2px -2px #555;
+    `;
+    for (const recipe of this.getHandRecipes()) {
+      const recipeButton = document.createElement('button');
+      recipeButton.type = 'button';
+      recipeButton.className = 'recipe-book-recipe';
+      recipeButton.dataset.recipeId = recipe.id;
+      recipeButton.title = this.recipeName(recipe);
+      recipeButton.setAttribute('aria-label', `Craft ${this.recipeName(recipe)}`);
+      recipeButton.style.cssText = `
+        width: 38px;
+        height: 38px;
+        padding: 4px;
+        display: grid;
+        place-items: center;
+        background: #8b8b8b;
+        border: 2px solid #373737;
+        border-top-color: #fff;
+        border-left-color: #fff;
+        cursor: pointer;
+        image-rendering: pixelated;
+      `;
+      const recipeIcon = document.createElement('span');
+      recipeIcon.className = 'recipe-book-icon';
+      recipeIcon.style.cssText = `
+        width: 26px;
+        height: 26px;
+        background-position: center;
+        background-size: contain;
+        background-repeat: no-repeat;
+        image-rendering: pixelated;
+      `;
+      recipeIcon.style.backgroundImage = getItemIcon(recipe.result.type);
+      recipeButton.appendChild(recipeIcon);
+      recipeButton.addEventListener('click', () => this.placeRecipe(recipe));
+      recipeBook.appendChild(recipeButton);
+    }
+    content.appendChild(recipeBook);
     
     // Left side - crafting
     const craftingArea = document.createElement('div');
@@ -644,13 +709,13 @@ export class InventoryUI {
       align-items: center;
     `;
     
-    // Crafting grid (3x3)
+    // Player inventory uses the vanilla 2x2 hand-crafting grid.
     const craftingGrid = document.createElement('div');
     craftingGrid.id = 'crafting-grid';
     craftingGrid.style.cssText = `
       display: grid;
-      grid-template-columns: repeat(3, 48px);
-      grid-template-rows: repeat(3, 48px);
+      grid-template-columns: repeat(2, ${craftSlotSize}px);
+      grid-template-rows: repeat(2, ${craftSlotSize}px);
       gap: 4px;
       background: rgba(0,0,0,0.3);
       padding: 8px;
@@ -658,21 +723,53 @@ export class InventoryUI {
       border: 1px solid #444;
     `;
     
-    for (let y = 0; y < 3; y++) {
-      for (let x = 0; x < 3; x++) {
-        const slot = this.createCraftingSlot(x, y);
+    for (let y = 0; y < this.craftingSize; y++) {
+      for (let x = 0; x < this.craftingSize; x++) {
+        const slot = this.createCraftingSlot(x, y, craftSlotSize);
         craftingGrid.appendChild(slot);
       }
     }
-    
-    craftingArea.appendChild(craftingGrid);
+
+    const craftingHeader = document.createElement('div');
+    craftingHeader.style.cssText = 'display:flex; align-items:center; gap:8px;';
+    const recipeBookToggle = document.createElement('button');
+    recipeBookToggle.type = 'button';
+    recipeBookToggle.id = 'recipe-book-toggle';
+    recipeBookToggle.title = 'Recipe book';
+    recipeBookToggle.setAttribute('aria-label', 'Toggle recipe book');
+    recipeBookToggle.style.cssText = `
+      width: 38px;
+      height: 38px;
+      padding: 5px;
+      display: grid;
+      place-items: center;
+      background: #8b8b8b;
+      border: 2px solid #373737;
+      border-top-color: #fff;
+      border-left-color: #fff;
+      cursor: pointer;
+    `;
+    const recipeBookIcon = document.createElement('span');
+    recipeBookIcon.style.cssText = `
+      width: 24px;
+      height: 24px;
+      background: ${getItemIcon(ItemType.BOOK)} center / contain no-repeat;
+      image-rendering: pixelated;
+    `;
+    recipeBookToggle.appendChild(recipeBookIcon);
+    recipeBookToggle.addEventListener('click', () => {
+      recipeBook.style.display = recipeBook.style.display === 'grid' ? 'none' : 'grid';
+      this.updateRecipeBook();
+    });
+    craftingHeader.append(recipeBookToggle, craftingGrid);
+    craftingArea.appendChild(craftingHeader);
     
     // Crafting result
     const resultSlot = document.createElement('div');
     resultSlot.id = 'crafting-result';
     resultSlot.style.cssText = `
-      width: 48px;
-      height: 48px;
+      width: ${craftSlotSize}px;
+      height: ${craftSlotSize}px;
       background: rgba(0,0,0,0.3);
       border: 2px dashed #666;
       border-radius: 4px;
@@ -697,9 +794,9 @@ export class InventoryUI {
     const resultIcon = document.createElement('div');
     resultIcon.className = 'result-icon';
     resultIcon.style.cssText = `
-      width: 40px;
-      height: 40px;
-      background-size: 40px 40px;
+      width: ${craftSlotSize - 8}px;
+      height: ${craftSlotSize - 8}px;
+      background-size: ${craftSlotSize - 8}px ${craftSlotSize - 8}px;
       background-position: center;
       background-repeat: no-repeat;
       image-rendering: pixelated;
@@ -744,8 +841,8 @@ export class InventoryUI {
       slot.className = 'armor-slot';
       slot.dataset.index = i.toString();
       slot.style.cssText = `
-        width: 40px;
-        height: 40px;
+        width: ${slotSize}px;
+        height: ${slotSize}px;
         background: rgba(0,0,0,0.3);
         border: 1px solid #444;
         border-radius: 3px;
@@ -758,9 +855,9 @@ export class InventoryUI {
       const icon = document.createElement('div');
       icon.className = 'armor-icon';
       icon.style.cssText = `
-        width: 32px;
-        height: 32px;
-        background-size: 32px 32px;
+        width: ${iconSize}px;
+        height: ${iconSize}px;
+        background-size: ${iconSize}px ${iconSize}px;
         background-position: center;
         background-repeat: no-repeat;
         image-rendering: pixelated;
@@ -777,8 +874,8 @@ export class InventoryUI {
     mainInventory.id = 'main-inventory';
     mainInventory.style.cssText = `
       display: grid;
-      grid-template-columns: repeat(9, 44px);
-      grid-template-rows: repeat(3, 44px);
+      grid-template-columns: repeat(9, ${slotSize}px);
+      grid-template-rows: repeat(3, ${slotSize}px);
       gap: 4px;
       background: rgba(0,0,0,0.3);
       padding: 8px;
@@ -788,7 +885,7 @@ export class InventoryUI {
     
     for (let y = 0; y < 3; y++) {
       for (let x = 0; x < 9; x++) {
-        const slot = this.createInventorySlot(y * 9 + x + 9); // Skip hotbar (0-8)
+        const slot = this.createInventorySlot(y * 9 + x + 9, slotSize, iconSize); // Skip hotbar (0-8)
         mainInventory.appendChild(slot);
       }
     }
@@ -800,7 +897,7 @@ export class InventoryUI {
     hotbar.id = 'hotbar-inventory';
     hotbar.style.cssText = `
       display: grid;
-      grid-template-columns: repeat(9, 44px);
+      grid-template-columns: repeat(9, ${slotSize}px);
       gap: 4px;
       background: rgba(0,0,0,0.3);
       padding: 8px;
@@ -809,7 +906,7 @@ export class InventoryUI {
     `;
     
     for (let i = 0; i < 9; i++) {
-      const slot = this.createInventorySlot(i);
+      const slot = this.createInventorySlot(i, slotSize, iconSize);
       hotbar.appendChild(slot);
     }
     
@@ -847,14 +944,14 @@ export class InventoryUI {
   }
   
   /** Create crafting grid slot */
-  private createCraftingSlot(x: number, y: number): HTMLElement {
+  private createCraftingSlot(x: number, y: number, slotSize: number): HTMLElement {
     const slot = document.createElement('div');
     slot.className = 'crafting-slot';
     slot.dataset.x = x.toString();
     slot.dataset.y = y.toString();
     slot.style.cssText = `
-      width: 44px;
-      height: 44px;
+      width: ${slotSize}px;
+      height: ${slotSize}px;
       background: rgba(255,255,255,0.05);
       border: 1px solid #444;
       border-radius: 3px;
@@ -868,9 +965,9 @@ export class InventoryUI {
     const icon = document.createElement('div');
     icon.className = 'slot-icon';
     icon.style.cssText = `
-      width: 36px;
-      height: 36px;
-      background-size: 36px 36px;
+      width: ${slotSize - 8}px;
+      height: ${slotSize - 8}px;
+      background-size: ${slotSize - 8}px ${slotSize - 8}px;
       background-position: center;
       background-repeat: no-repeat;
       image-rendering: pixelated;
@@ -896,13 +993,13 @@ export class InventoryUI {
   }
   
   /** Create inventory slot */
-  private createInventorySlot(index: number): HTMLElement {
+  private createInventorySlot(index: number, slotSize: number, iconSize: number): HTMLElement {
     const slot = document.createElement('div');
     slot.className = 'inventory-slot';
     slot.dataset.index = index.toString();
     slot.style.cssText = `
-      width: 40px;
-      height: 40px;
+      width: ${slotSize}px;
+      height: ${slotSize}px;
       background: rgba(255,255,255,0.05);
       border: 1px solid #444;
       border-radius: 3px;
@@ -920,9 +1017,9 @@ export class InventoryUI {
     const icon = document.createElement('div');
     icon.className = 'slot-icon';
     icon.style.cssText = `
-      width: 32px;
-      height: 32px;
-      background-size: 32px 32px;
+      width: ${iconSize}px;
+      height: ${iconSize}px;
+      background-size: ${iconSize}px ${iconSize}px;
       background-position: center;
       background-repeat: no-repeat;
       image-rendering: pixelated;
@@ -949,7 +1046,7 @@ export class InventoryUI {
   
   /** Handle crafting slot left click */
   private onCraftingSlotClick(x: number, y: number, event: MouseEvent): void {
-    const index = y * 3 + x;
+    const index = y * this.craftingSize + x;
     const slot = this.craftingGrid[y][x];
     
     if (event.shiftKey) {
@@ -972,7 +1069,7 @@ export class InventoryUI {
   /** Handle crafting slot right click */
   private onCraftingSlotRightClick(x: number, y: number, event: MouseEvent): void {
     event.preventDefault();
-    const index = y * 3 + x;
+    const index = y * this.craftingSize + x;
     const slot = this.craftingGrid[y][x];
     
     if (this.draggedItem) {
@@ -1029,8 +1126,8 @@ export class InventoryUI {
     if (source === 'inventory') {
       this.inventory.slots[index] = null;
     } else if (source === 'crafting') {
-      const y = Math.floor(index / 3);
-      const x = index % 3;
+      const y = Math.floor(index / this.craftingSize);
+      const x = index % this.craftingSize;
       this.craftingGrid[y][x] = null;
       this.updateCraftingResult();
     } else if (source === 'result') {
@@ -1051,8 +1148,8 @@ export class InventoryUI {
       if (source === 'inventory') {
         this.inventory.slots[index] = null;
       } else if (source === 'crafting') {
-        const y = Math.floor(index / 3);
-        const x = index % 3;
+        const y = Math.floor(index / this.craftingSize);
+        const x = index % this.craftingSize;
         this.craftingGrid[y][x] = null;
         this.updateCraftingResult();
       }
@@ -1082,8 +1179,8 @@ export class InventoryUI {
         this.dragSource = null;
       }
     } else if (target === 'crafting') {
-      const y = Math.floor(index / 3);
-      const x = index % 3;
+      const y = Math.floor(index / this.craftingSize);
+      const x = index % this.craftingSize;
       const slot = this.craftingGrid[y][x];
       if (slot && this.canStack(slot, this.draggedItem)) {
         const space = 64 - slot.count;
@@ -1127,8 +1224,8 @@ export class InventoryUI {
         this.draggedItem.count++;
       }
     } else if (target === 'crafting') {
-      const y = Math.floor(index / 3);
-      const x = index % 3;
+      const y = Math.floor(index / this.craftingSize);
+      const x = index % this.craftingSize;
       const slot = this.craftingGrid[y][x];
       if (slot && this.canStack(slot, singleItem)) {
         slot.count++;
@@ -1167,8 +1264,8 @@ export class InventoryUI {
   
   /** Move item from inventory to crafting */
   private moveItemToCrafting(item: ItemStack, invIndex: number): void {
-    for (let y = 0; y < 3; y++) {
-      for (let x = 0; x < 3; x++) {
+    for (let y = 0; y < this.craftingSize; y++) {
+      for (let x = 0; x < this.craftingSize; x++) {
         if (!this.craftingGrid[y][x]) {
           this.craftingGrid[y][x] = { ...item };
           this.inventory.slots[invIndex] = null;
@@ -1218,8 +1315,8 @@ export class InventoryUI {
     // Consume ingredients
     for (const recipe of CRAFTING_RECIPES) {
       if (this.matchesRecipe(recipe)) {
-        for (let y = 0; y < 3; y++) {
-          for (let x = 0; x < 3; x++) {
+        for (let y = 0; y < this.craftingSize; y++) {
+          for (let x = 0; x < this.craftingSize; x++) {
             const item = this.craftingGrid[y][x];
             if (item) {
               item.count--;
@@ -1309,6 +1406,7 @@ export class InventoryUI {
   
   /** Update UI */
   update(): void {
+    this.updateRecipeBook();
     const craftingGrid = this.container.querySelector('#crafting-grid');
     if (craftingGrid) {
       const slots = craftingGrid.querySelectorAll('.crafting-slot');
@@ -1377,6 +1475,85 @@ export class InventoryUI {
       icon.style.backgroundImage = '';
     });
   }
+
+  private getHandRecipes(): SimpleRecipe[] {
+    return CRAFTING_RECIPES.filter(recipe =>
+      recipe.pattern.length <= this.craftingSize &&
+      Math.max(...recipe.pattern.map(row => row.length)) <= this.craftingSize,
+    );
+  }
+
+  private recipeName(recipe: SimpleRecipe): string {
+    const type = recipe.result.type;
+    const raw = getBlockDefinition(type as BlockType)?.name ?? ItemType[type] ?? BlockType[type] ?? `Item ${type}`;
+    return raw.toLowerCase().replace(/_/g, ' ').replace(/\b\w/g, letter => letter.toUpperCase());
+  }
+
+  private recipeRequirements(recipe: SimpleRecipe): Map<number, number> {
+    const needed = new Map<number, number>();
+    for (const row of recipe.pattern) {
+      for (const key of row) {
+        if (key === ' ') continue;
+        const type = recipe.keys[key];
+        if (type !== undefined) needed.set(type, (needed.get(type) ?? 0) + 1);
+      }
+    }
+    return needed;
+  }
+
+  private recipeAvailable(recipe: SimpleRecipe): boolean {
+    for (const [type, required] of this.recipeRequirements(recipe)) {
+      const available = this.inventory.slots.reduce((total, item) => total + (item?.type === type ? item.count : 0), 0);
+      if (available < required) return false;
+    }
+    return true;
+  }
+
+  private updateRecipeBook(): void {
+    const buttons = this.container.querySelectorAll<HTMLButtonElement>('.recipe-book-recipe');
+    buttons.forEach(button => {
+      const recipe = this.getHandRecipes().find(item => item.id === button.dataset.recipeId);
+      const available = recipe ? this.recipeAvailable(recipe) : false;
+      button.disabled = !available;
+      button.style.opacity = available ? '1' : '0.45';
+      button.style.filter = available ? 'none' : 'grayscale(0.65)';
+    });
+  }
+
+  private placeRecipe(recipe: SimpleRecipe): void {
+    const currentIngredients = this.craftingGrid.flat().filter((item): item is ItemStack => item !== null);
+    if (!canAddItems(this.inventory, currentIngredients)) return;
+    for (const item of currentIngredients) addItem(this.inventory, { ...item });
+    for (let y = 0; y < this.craftingSize; y++) {
+      for (let x = 0; x < this.craftingSize; x++) this.craftingGrid[y][x] = null;
+    }
+
+    if (!this.recipeAvailable(recipe)) {
+      this.updateCraftingResult();
+      this.update();
+      this.onChange?.();
+      return;
+    }
+
+    for (let y = 0; y < recipe.pattern.length; y++) {
+      for (let x = 0; x < recipe.pattern[y].length; x++) {
+        const key = recipe.pattern[y][x];
+        if (key === ' ') continue;
+        const type = recipe.keys[key];
+        if (type === undefined) continue;
+        const inventoryIndex = this.inventory.slots.findIndex(item => item?.type === type && item.count > 0);
+        if (inventoryIndex < 0) continue;
+        const item = this.inventory.slots[inventoryIndex]!;
+        item.count--;
+        if (item.count <= 0) this.inventory.slots[inventoryIndex] = null;
+        this.craftingGrid[y][x] = { type, count: 1 };
+      }
+    }
+
+    this.updateCraftingResult();
+    this.update();
+    this.onChange?.();
+  }
   
   /** Set close callback */
   setOnClose(callback: () => void): void {
@@ -1404,7 +1581,7 @@ export class InventoryUI {
     this.closed = true;
     this.draggedItem = null;
     this.dragSource = null;
-    for (let y = 0; y < 3; y++) for (let x = 0; x < 3; x++) this.craftingGrid[y][x] = null;
+    for (let y = 0; y < this.craftingSize; y++) for (let x = 0; x < this.craftingSize; x++) this.craftingGrid[y][x] = null;
     // The result preview is not an item until takeCraftingResult() consumes ingredients.
     this.craftingResult = null;
     this.updateCursor();

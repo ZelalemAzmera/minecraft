@@ -1,6 +1,7 @@
 ﻿import * as THREE from 'three';
 import { Entity, EntityType } from '../types';
 import { ENTITY_BOXES } from '../entities/combat';
+import { getItemIconColor } from '../ui/itemIcons';
 
 /** Small, readable voxel models for living entities returned by WorldManager. */
 export class MobRenderer {
@@ -134,6 +135,23 @@ export class MobRenderer {
   update(entities: Entity[]): void {
     const active = new Set<number>();
     for (const entity of entities) {
+      if (entity.type === EntityType.ITEM) {
+        active.add(entity.id);
+        let itemModel = this.models.get(entity.id);
+        if (!itemModel) {
+          const itemColor = getItemIconColor(Number(entity.data.itemType));
+          const color = itemColor === 'transparent' ? 0xded8c8 : itemColor;
+          itemModel = new THREE.Group();
+          const cube = new THREE.Mesh(new THREE.BoxGeometry(0.26, 0.26, 0.26), new THREE.MeshLambertMaterial({ color }));
+          cube.rotation.set(0.35, 0.5, 0.2);
+          itemModel.add(cube);
+          this.models.set(entity.id, itemModel);
+          this.scene.add(itemModel);
+        }
+        itemModel.position.set(entity.position.x, entity.position.y + 0.16 + Math.sin(entity.age * 0.12) * 0.045, entity.position.z);
+        itemModel.rotation.y = entity.age * 0.035;
+        continue;
+      }
       if (!ENTITY_BOXES[entity.type]) continue;
       active.add(entity.id);
       let model = this.models.get(entity.id);

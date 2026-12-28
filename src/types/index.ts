@@ -120,7 +120,7 @@ export interface BlockDefinition {
   stackSize: number;
   toolType?: 'pickaxe' | 'axe' | 'shovel' | 'hoe' | 'sword' | 'hand';
   toolLevel?: number; // 0=hand, 1=wood, 2=stone, 3=iron, 4=diamond, 5=netherite
-  drops?: { item: BlockType | ItemType; count: number; chance: number }[];
+  drops?: { item: BlockType | ItemType; count: number; countMax?: number; chance: number; group?: number }[];
   onRightClick?: (world: World, x: number, y: number, z: number) => void;
   onUpdate?: (world: World, x: number, y: number, z: number) => void;
   conductsRedstone?: boolean;
@@ -412,6 +412,9 @@ export enum ItemType {
   OBSIDIAN = 545,
   WOOD_SLAB = 546,
   FLINT = 547,
+  // Raw ore drops (smelt into ingots like vanilla)
+  RAW_IRON = 548,
+  RAW_GOLD = 549,
   // Note: QUARTZ, MILK_BUCKET, SUGAR, NETHERITE_SCRAP already defined above
 }
 

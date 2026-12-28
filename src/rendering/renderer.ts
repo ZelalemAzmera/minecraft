@@ -1,8 +1,9 @@
 import * as THREE from 'three';
-import { BlockType, CHUNK_SIZE, FaceDirection, Vec3, ChunkPos, FACE_DATA } from '../types';
+import { BiomeType, BlockType, CHUNK_SIZE, FaceDirection, Vec3, ChunkPos, FACE_DATA } from '../types';
 import { Chunk, ChunkSection, SECTION_SIZE, chunkKey } from '../world/chunk';
 import type { WorldManager } from '../world/world';
 import { getBlockDefinition, isTransparentBlock, TEXTURES, BLOCK_DEFINITIONS } from '../world/blocks';
+import { getSnowLayerHeight } from '../world/surfaces';
 
 const ATLAS_TILES = 16;
 const TILE_SIZE = 16;
@@ -16,6 +17,12 @@ const NEIGHBORS: Record<FaceDirection, [number, number, number]> = {
 type RenderCategory = 'solid' | 'cutout' | 'translucent';
 type SectionMeshes = Partial<Record<RenderCategory, THREE.Mesh>>;
 const CATEGORIES: RenderCategory[] = ['solid', 'cutout', 'translucent'];
+type MeshData = { positions: number[]; normals: number[]; uvs: number[]; colors: number[]; indices: number[] };
+
+// Extra tiles hold original torch and snow details drawn into the atlas below.
+const SPECIAL_TILES = [87, 88, 89, 90] as const;
+const SNOW_LAYER_TILE = 89;
+const GRASS_SNOW_SIDE_TILE = 90;
 
 /** Independent meshes for every chunk section and render category. */
 export class BlockRenderer {
@@ -27,6 +34,10 @@ export class BlockRenderer {
   private textureAtlas: THREE.CanvasTexture;
   private highlightMesh: THREE.LineSegments | null = null;
   private highlightMaterial: THREE.LineBasicMaterial;
+  private placementPreview: THREE.Mesh | null = null;
+  private placementOutline: THREE.LineSegments | null = null;
+  private placementMaterial = new THREE.MeshBasicMaterial({ color: 0x9fe9c4, transparent: true, opacity: 0.22, depthWrite: false, side: THREE.DoubleSide });
+  private placementLineMaterial = new THREE.LineBasicMaterial({ color: 0xc8ffe2, transparent: true, opacity: 0.85, depthWrite: false });
   public stats = { drawCalls: 0, triangles: 0, chunksRendered: 0, facesRendered: 0 };
 
   constructor(scene: THREE.Scene, camera: THREE.Camera, _renderer: THREE.WebGLRenderer) {
@@ -34,8 +45,13 @@ export class BlockRenderer {
     this.camera = camera;
     this.textureAtlas = this.generateTextureAtlas();
     this.materials = {
-      solid: new THREE.MeshBasicMaterial({ map: this.textureAtlas, vertexColors: true, side: THREE.FrontSide }),
-      cutout: new THREE.MeshBasicMaterial({ map: this.textureAtlas, vertexColors: true, side: THREE.DoubleSide }),
+      // Opaque terrain must stay in the opaque pass. Putting every stone/dirt
+      // face in the transparent pass sorts whole chunk meshes by their centres
+      // and produces visible gaps when adjacent chunks overlap in depth.
+      solid: new THREE.MeshBasicMaterial({ map: this.textureAtlas, vertexColors: true, side: THREE.FrontSide, transparent: false, depthWrite: true, alphaTest: 0.08 }),
+      // Alpha-tested foliage and sprites still write depth at their opaque texels;
+      // their transparent texels are discarded without sorting the whole chunk.
+      cutout: new THREE.MeshBasicMaterial({ map: this.textureAtlas, vertexColors: true, side: THREE.DoubleSide, transparent: false, depthWrite: true, alphaTest: 0.08 }),
       translucent: new THREE.MeshBasicMaterial({ map: this.textureAtlas, vertexColors: true, side: THREE.DoubleSide, transparent: true, opacity: 0.68, depthWrite: false }),
     };
     this.highlightMaterial = new THREE.LineBasicMaterial({ color: 0x111111, transparent: true, opacity: 0.9, depthWrite: false });
@@ -58,12 +74,34 @@ export class BlockRenderer {
         this.drawTile(ctx, index, type, face);
       }
     }
+    this.drawSpecialTiles(ctx);
     const texture = new THREE.CanvasTexture(canvas);
     texture.magFilter = THREE.NearestFilter;
     texture.minFilter = THREE.NearestFilter;
     texture.generateMipmaps = false;
     texture.colorSpace = THREE.SRGBColorSpace;
     return texture;
+  }
+
+  /** Draw the small, original atlas tiles used by torches and winter terrain. */
+  private drawSpecialTiles(ctx: CanvasRenderingContext2D): void {
+    for (const tile of SPECIAL_TILES) {
+      const ox = (tile % ATLAS_TILES) * TILE_SIZE;
+      const oy = Math.floor(tile / ATLAS_TILES) * TILE_SIZE;
+      if (tile === 87 || tile === 88) {
+        const core = tile === 87 ? '#f7c94b' : '#e95d53';
+        ctx.fillStyle = '#45372a'; ctx.fillRect(ox + 6, oy + 5, 4, 9);
+        ctx.fillStyle = core; ctx.fillRect(ox + 5, oy + 2, 6, 6);
+        ctx.fillStyle = '#fff0a2'; ctx.fillRect(ox + 7, oy + 3, 2, 2);
+      } else if (tile === 89) {
+        ctx.fillStyle = '#e9f1f1'; ctx.fillRect(ox, oy, TILE_SIZE, TILE_SIZE);
+        for (let x = 1; x < TILE_SIZE; x += 4) { ctx.fillStyle = '#c9d8dc'; ctx.fillRect(ox + x, oy + ((x * 3) % 11), 1, 1); }
+      } else {
+        ctx.fillStyle = '#7c653f'; ctx.fillRect(ox, oy, TILE_SIZE, TILE_SIZE);
+        ctx.fillStyle = '#e9f1f1'; ctx.fillRect(ox, oy, TILE_SIZE, 4);
+        for (let x = 1; x < TILE_SIZE; x += 4) { ctx.fillStyle = '#e9f1f1'; ctx.fillRect(ox + x, oy + 4, 1, (x % 3) + 1); }
+      }
+    }
   }
 
   private drawTile(ctx: CanvasRenderingContext2D, index: number, type: BlockType, face: 'top' | 'bottom' | 'side'): void {
@@ -134,10 +172,117 @@ export class BlockRenderer {
 
   private categoryFor(type: BlockType): RenderCategory | null {
     if (type === BlockType.AIR) return null;
-    if (type === BlockType.WATER || type === BlockType.GLASS) return 'translucent';
-    if (type === BlockType.LEAVES) return 'cutout';
-    // Decorations need dedicated models; never draw them as missing-texture cubes.
+    if (type === BlockType.WATER || type === BlockType.GLASS || type === BlockType.END_PORTAL || type === BlockType.NETHER_PORTAL) return 'translucent';
+    if (type === BlockType.LEAVES || this.isDecorativeBlock(type)) return 'cutout';
+    // Lava is non-colliding but still occupies a textured volume.
+    if (type === BlockType.LAVA) return 'solid';
     return getBlockDefinition(type)?.solid ? 'solid' : null;
+  }
+
+  private isDecorativeBlock(type: BlockType): boolean {
+    return type === BlockType.TORCH || type === BlockType.REDSTONE_TORCH ||
+      type === BlockType.REDSTONE_WIRE || type === BlockType.REPEATER || type === BlockType.COMPARATOR ||
+      type === BlockType.RAIL || type === BlockType.POWERED_RAIL || type === BlockType.DETECTOR_RAIL ||
+      type === BlockType.LEVER || type === BlockType.BUTTON || type === BlockType.PRESSURE_PLATE ||
+      type === BlockType.PRESSURE_PLATE_WOOD || type === BlockType.TRIPWIRE_HOOK ||
+      type === BlockType.TRIPWIRE || type === BlockType.STRING || type === BlockType.BREWING_STAND;
+  }
+
+  private appendFace(
+    data: MeshData,
+    x: number,
+    y: number,
+    z: number,
+    min: [number, number, number],
+    max: [number, number, number],
+    tile: number,
+    face: FaceDirection,
+    uvRect: [number, number, number, number] = [0, 0, 1, 1],
+  ): void {
+    const faceData = FACE_DATA[face];
+    const tx = tile % ATLAS_TILES, ty = Math.floor(tile / ATLAS_TILES);
+    const shade = FACE_SHADE[face];
+    const start = data.positions.length / 3;
+    for (let i = 0; i < 4; i++) {
+      const vx = faceData.vertices[i * 3], vy = faceData.vertices[i * 3 + 1], vz = faceData.vertices[i * 3 + 2];
+      data.positions.push(x + min[0] + vx * (max[0] - min[0]), y + min[1] + vy * (max[1] - min[1]), z + min[2] + vz * (max[2] - min[2]));
+      data.normals.push(...faceData.normal);
+      const [u, v] = faceData.uvs[i];
+      const u0 = uvRect[0] + u * (uvRect[2] - uvRect[0]);
+      const v0 = uvRect[1] + v * (uvRect[3] - uvRect[1]);
+      data.uvs.push((tx + u0) / ATLAS_TILES, (ATLAS_TILES - 1 - ty + v0) / ATLAS_TILES);
+      data.colors.push(shade, shade, shade);
+    }
+    data.indices.push(start, start + 2, start + 1, start, start + 3, start + 2);
+  }
+
+  private appendCuboid(data: MeshData, x: number, y: number, z: number, min: [number, number, number], max: [number, number, number], tile: number): void {
+    for (let face = 0; face <= 5; face++) this.appendFace(data, x, y, z, min, max, tile, face as FaceDirection);
+  }
+
+  /** Bake a thin snow layer over an exposed terrain block top. */
+  private appendSnowLayer(data: MeshData, world: WorldManager, x: number, y: number, z: number, height: number): void {
+    const min: [number, number, number] = [0, 1, 0];
+    const max: [number, number, number] = [1, 1 + height, 1];
+    this.appendFace(data, x, y, z, min, max, SNOW_LAYER_TILE, FaceDirection.TOP);
+
+    // The block model's four side UVs select the bottom two pixels of snow.png.
+    const sideUV: [number, number, number, number] = [0, 0, 1, height];
+    for (const face of [FaceDirection.NORTH, FaceDirection.SOUTH, FaceDirection.WEST, FaceDirection.EAST]) {
+      const [dx, , dz] = NEIGHBORS[face];
+      const sameLevel = world.getBlock(x + dx, y, z + dz);
+      const aboveNeighbor = world.getBlock(x + dx, y + 1, z + dz);
+      if ((sameLevel !== BlockType.AIR && !isTransparentBlock(sameLevel)) ||
+          (aboveNeighbor !== BlockType.AIR && !isTransparentBlock(aboveNeighbor))) continue;
+      this.appendFace(data, x, y, z, min, max, SNOW_LAYER_TILE, face, sideUV);
+    }
+  }
+
+  private appendSpecialBlock(data: MeshData, type: BlockType, x: number, y: number, z: number, tile: number): boolean {
+    if (type === BlockType.TORCH || type === BlockType.REDSTONE_TORCH) {
+      const sprite = type === BlockType.TORCH ? 87 : 88;
+      this.appendFace(data, x, y, z, [0.29, 0.08, 0.5], [0.71, 0.92, 0.5], sprite, FaceDirection.NORTH);
+      this.appendFace(data, x, y, z, [0.5, 0.08, 0.29], [0.5, 0.92, 0.71], sprite, FaceDirection.WEST);
+      return true;
+    }
+    if (type === BlockType.NETHER_PORTAL) {
+      // There is no axis state in this clone, so cross two vertical textured quads.
+      this.appendFace(data, x, y, z, [0, 0, 0.5], [1, 1, 0.5], tile, FaceDirection.NORTH);
+      this.appendFace(data, x, y, z, [0.5, 0, 0], [0.5, 1, 1], tile, FaceDirection.WEST);
+      return true;
+    }
+    if (type === BlockType.END_PORTAL) {
+      this.appendFace(data, x, y, z, [0, 0.01, 0], [1, 0.01, 1], tile, FaceDirection.TOP);
+      return true;
+    }
+    if (type === BlockType.BREWING_STAND) {
+      this.appendCuboid(data, x, y, z, [0.18, 0.03, 0.18], [0.82, 0.11, 0.82], tile);
+      this.appendCuboid(data, x, y, z, [0.45, 0.1, 0.45], [0.55, 0.8, 0.55], tile);
+      this.appendCuboid(data, x, y, z, [0.1, 0.72, 0.1], [0.9, 0.79, 0.18], tile);
+      this.appendCuboid(data, x, y, z, [0.1, 0.72, 0.82], [0.9, 0.79, 0.9], tile);
+      return true;
+    }
+    if (type === BlockType.PRESSURE_PLATE || type === BlockType.PRESSURE_PLATE_WOOD) {
+      this.appendCuboid(data, x, y, z, [0.06, 0.015, 0.06], [0.94, 0.075, 0.94], tile);
+      return true;
+    }
+    if (type === BlockType.BUTTON) {
+      this.appendCuboid(data, x, y, z, [0.36, 0.38, 0.36], [0.64, 0.5, 0.64], tile);
+      return true;
+    }
+    if (type === BlockType.LEVER) {
+      this.appendCuboid(data, x, y, z, [0.3, 0.02, 0.3], [0.7, 0.1, 0.7], tile);
+      this.appendCuboid(data, x, y, z, [0.46, 0.1, 0.46], [0.54, 0.72, 0.54], tile);
+      return true;
+    }
+    // Rails, redstone, tripwire and string use the transparent vanilla top sprites.
+    if (type === BlockType.REDSTONE_WIRE || type === BlockType.REPEATER || type === BlockType.COMPARATOR ||
+        type === BlockType.RAIL || type === BlockType.POWERED_RAIL || type === BlockType.DETECTOR_RAIL ||
+        type === BlockType.TRIPWIRE_HOOK || type === BlockType.TRIPWIRE || type === BlockType.STRING) {
+      this.appendFace(data, x, y, z, [0, 0.02, 0], [1, 0.02, 1], tile, FaceDirection.TOP);
+      return true;
+    }
+    return false;
   }
 
   private shouldRenderFace(world: WorldManager, x: number, y: number, z: number, type: BlockType, face: FaceDirection): boolean {
@@ -151,7 +296,7 @@ export class BlockRenderer {
   }
 
   private buildSection(chunk: Chunk, section: ChunkSection, world: WorldManager, category: RenderCategory): THREE.BufferGeometry | null {
-    const positions: number[] = [], normals: number[] = [], uvs: number[] = [], colors: number[] = [], indices: number[] = [];
+    const data: MeshData = { positions: [], normals: [], uvs: [], colors: [], indices: [] };
     const baseY = section.y * SECTION_SIZE;
     const worldX = chunk.position.x * CHUNK_SIZE, worldZ = chunk.position.z * CHUNK_SIZE;
     section.forEachBlock((lx, ly, lz, type) => {
@@ -159,28 +304,43 @@ export class BlockRenderer {
       const def = getBlockDefinition(type);
       if (!def) return;
       const x = worldX + lx, y = baseY + ly, z = worldZ + lz;
+      if (this.appendSpecialBlock(data, type, x, y, z, def.textureTop)) return;
       for (let face = 0; face <= 5; face++) {
         if (!this.shouldRenderFace(world, x, y, z, type, face as FaceDirection)) continue;
-        const data = FACE_DATA[face as FaceDirection], tile = this.textureFor(def, face as FaceDirection);
-        const tx = tile % ATLAS_TILES, ty = Math.floor(tile / ATLAS_TILES), shade = FACE_SHADE[face], start = positions.length / 3;
-        for (let i = 0; i < 4; i++) {
-          positions.push(x + data.vertices[i * 3], y + data.vertices[i * 3 + 1], z + data.vertices[i * 3 + 2]);
-          normals.push(data.normal[0], data.normal[1], data.normal[2]);
-          const [u, v] = data.uvs[i];
-          uvs.push((tx + u) / ATLAS_TILES, (ATLAS_TILES - 1 - ty + v) / ATLAS_TILES);
-          const waterTint = type === BlockType.WATER ? 0.8 : 1;
-          colors.push(shade * waterTint, shade * (type === BlockType.WATER ? 0.92 : 1), shade);
+        const faceData = FACE_DATA[face as FaceDirection];
+        const direction = face as FaceDirection;
+        const biome = chunk.getBiome(lx, lz);
+        const snowyBiome = biome === BiomeType.SNOWY_TUNDRA || biome === BiomeType.SNOWY_TAIGA;
+        let tile = this.textureFor(def, direction);
+        if (snowyBiome && type === BlockType.GRASS && direction !== FaceDirection.TOP && direction !== FaceDirection.BOTTOM) {
+          tile = GRASS_SNOW_SIDE_TILE;
         }
-        indices.push(start, start + 2, start + 1, start, start + 3, start + 2);
+        const shade = FACE_SHADE[face], start = data.positions.length / 3;
+        const tx = tile % ATLAS_TILES, ty = Math.floor(tile / ATLAS_TILES);
+        for (let i = 0; i < 4; i++) {
+          data.positions.push(x + faceData.vertices[i * 3], y + faceData.vertices[i * 3 + 1], z + faceData.vertices[i * 3 + 2]);
+          data.normals.push(faceData.normal[0], faceData.normal[1], faceData.normal[2]);
+          const [u, v] = faceData.uvs[i];
+          data.uvs.push((tx + u) / ATLAS_TILES, (ATLAS_TILES - 1 - ty + v) / ATLAS_TILES);
+          const waterTint = type === BlockType.WATER ? 0.8 : 1;
+          data.colors.push(shade * waterTint, shade * (type === BlockType.WATER ? 0.92 : 1), shade);
+        }
+        data.indices.push(start, start + 2, start + 1, start, start + 3, start + 2);
+        if (direction === FaceDirection.TOP) {
+          const snowHeight = getSnowLayerHeight(type, biome);
+          if (snowHeight > 0 && snowHeight <= 0.125) {
+            this.appendSnowLayer(data, world, x, y, z, snowHeight);
+          }
+        }
       }
     });
-    if (indices.length === 0) return null;
+    if (data.indices.length === 0) return null;
     const geometry = new THREE.BufferGeometry();
-    geometry.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
-    geometry.setAttribute('normal', new THREE.Float32BufferAttribute(normals, 3));
-    geometry.setAttribute('uv', new THREE.Float32BufferAttribute(uvs, 2));
-    geometry.setAttribute('color', new THREE.Float32BufferAttribute(colors, 3));
-    geometry.setIndex(indices);
+    geometry.setAttribute('position', new THREE.Float32BufferAttribute(data.positions, 3));
+    geometry.setAttribute('normal', new THREE.Float32BufferAttribute(data.normals, 3));
+    geometry.setAttribute('uv', new THREE.Float32BufferAttribute(data.uvs, 2));
+    geometry.setAttribute('color', new THREE.Float32BufferAttribute(data.colors, 3));
+    geometry.setIndex(data.indices);
     geometry.computeBoundingSphere();
     return geometry;
   }
@@ -243,6 +403,28 @@ export class BlockRenderer {
   }
   hideHighlight(): void { if (this.highlightMesh) this.highlightMesh.visible = false; }
 
+  /** Show a translucent cube at the currently valid block placement position. */
+  showPlacementPreview(position: Vec3): void {
+    if (!this.placementPreview) {
+      const geometry = new THREE.BoxGeometry(0.96, 0.96, 0.96);
+      this.placementPreview = new THREE.Mesh(geometry, this.placementMaterial);
+      this.placementPreview.renderOrder = 3;
+      this.placementOutline = new THREE.LineSegments(new THREE.EdgesGeometry(geometry), this.placementLineMaterial);
+      this.placementOutline.renderOrder = 4;
+      this.scene.add(this.placementPreview, this.placementOutline);
+    }
+    const x = position.x + 0.5, y = position.y + 0.5, z = position.z + 0.5;
+    this.placementPreview.position.set(x, y, z);
+    this.placementOutline!.position.set(x, y, z);
+    this.placementPreview.visible = true;
+    this.placementOutline!.visible = true;
+  }
+
+  hidePlacementPreview(): void {
+    if (this.placementPreview) this.placementPreview.visible = false;
+    if (this.placementOutline) this.placementOutline.visible = false;
+  }
+
   private disposeSection(key: string, meshes: SectionMeshes): void {
     for (const category of CATEGORIES) {
       const mesh = meshes[category];
@@ -257,8 +439,12 @@ export class BlockRenderer {
   dispose(): void {
     for (const [key, meshes] of Array.from(this.chunkMeshes)) this.disposeSection(key, meshes);
     if (this.highlightMesh) { this.scene.remove(this.highlightMesh); this.highlightMesh.geometry.dispose(); this.highlightMesh = null; }
+    if (this.placementPreview) { this.scene.remove(this.placementPreview); this.placementPreview.geometry.dispose(); this.placementPreview = null; }
+    if (this.placementOutline) { this.scene.remove(this.placementOutline); this.placementOutline.geometry.dispose(); this.placementOutline = null; }
     for (const material of Object.values(this.materials)) material.dispose();
     this.highlightMaterial.dispose();
+    this.placementMaterial.dispose();
+    this.placementLineMaterial.dispose();
     this.textureAtlas.dispose();
   }
   getTextureAtlas(): THREE.Texture | null { return this.textureAtlas; }

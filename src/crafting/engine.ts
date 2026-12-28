@@ -9,17 +9,19 @@ export interface CraftingGridRecipe {
 
 export type CraftingGrid = (ItemStack | null)[][];
 
-/** Match a shaped recipe anywhere in a 3x3 grid without accepting extra items. */
+/** Match a shaped recipe anywhere in the supplied crafting grid without accepting extra items. */
 export function matchesRecipe(grid: CraftingGrid, recipe: CraftingGridRecipe): boolean {
   const height = recipe.pattern.length;
   const width = Math.max(...recipe.pattern.map(row => row.length));
-  if (height < 1 || width < 1 || height > 3 || width > 3) return false;
+  const gridHeight = grid.length;
+  const gridWidth = Math.max(0, ...grid.map(row => row.length));
+  if (height < 1 || width < 1 || height > gridHeight || width > gridWidth) return false;
 
-  for (let offsetY = 0; offsetY <= 3 - height; offsetY++) {
-    for (let offsetX = 0; offsetX <= 3 - width; offsetX++) {
+  for (let offsetY = 0; offsetY <= gridHeight - height; offsetY++) {
+    for (let offsetX = 0; offsetX <= gridWidth - width; offsetX++) {
       let matches = true;
-      for (let y = 0; y < 3 && matches; y++) {
-        for (let x = 0; x < 3 && matches; x++) {
+      for (let y = 0; y < gridHeight && matches; y++) {
+        for (let x = 0; x < gridWidth && matches; x++) {
           const item = grid[y]?.[x] ?? null;
           const patternY = y - offsetY;
           const patternX = x - offsetX;

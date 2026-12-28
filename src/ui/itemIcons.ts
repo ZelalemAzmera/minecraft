@@ -105,6 +105,8 @@ const ITEM_COLORS: Record<number, string> = {
   [BlockType.LAVA]: '#ff4a0a',
   [BlockType.NETHER_PORTAL]: '#8a2be2',
   [BlockType.GRAVEL]: '#8a8781',
+  [ItemType.RAW_IRON]: '#d8af93',
+  [ItemType.RAW_GOLD]: '#e8c84a',
   [ItemType.FLINT]: '#3a3a3a',
 
   [ItemType.SHEARS]: '#c8c8d8',
@@ -264,11 +266,26 @@ function shadeColor(color: string, amount: number): string {
   return `#${r.toString(16).padStart(2, '0')}${g.toString(16).padStart(2, '0')}${b.toString(16).padStart(2, '0')}`;
 }
 
-/** CSS background-image gradient for an item/block type. */
+/** Draw a compact original pixel icon from the item's palette color and type. */
 export function getItemIcon(type: number, angle: number = 45): string {
   const color = getItemIconColor(type);
   if (color === 'transparent') {
     return `linear-gradient(${angle}deg, transparent 0%, transparent 100%)`;
   }
-  return `linear-gradient(${angle}deg, ${color} 0%, ${shadeColor(color, -20)} 100%)`;
+  const dark = shadeColor(color, -52);
+  const light = shadeColor(color, 40);
+  let art: string;
+  if (type > BlockType.AIR && type <= BlockType.GRAVEL) {
+    art = `<path d="M2 4 8 1l6 3-6 3z" fill="${light}"/><path d="M2 4v7l6 4V7z" fill="${color}"/><path d="M8 7v8l6-4V4z" fill="${dark}"/><path d="M3 5 7 7v5l-4-2z" fill="${light}" opacity=".2"/>`;
+  } else if (type >= ItemType.WOODEN_PICKAXE && type <= ItemType.TRIDENT) {
+    art = `<path d="M7 5h2v9H7z" fill="#72512f"/><path d="M3 3h10v2H3z" fill="${dark}"/><path d="M4 2h8v2H4z" fill="${color}"/><path d="M5 1h6v1H5z" fill="${light}"/>`;
+  } else if (type >= ItemType.APPLE && type <= ItemType.ROTTEN_FLESH) {
+    art = `<path d="M8 4c-4-2-6 1-5 5 1 4 3 6 5 5 2 1 5-1 5-5 1-4-2-7-5-5z" fill="${color}"/><path d="M8 4c0-2 1-3 3-3" fill="none" stroke="#5a4127" stroke-width="2"/><path d="M5 7h2v2H5z" fill="${light}"/>`;
+  } else if (type >= ItemType.COAL && type <= ItemType.RABBIT_FOOT) {
+    art = `<path d="M8 1 14 5l-2 9H5L2 6z" fill="${dark}"/><path d="M8 2 13 6l-2 7H6L3 6z" fill="${color}"/><path d="m8 2 2 4-2 7-2-7z" fill="${light}" opacity=".7"/>`;
+  } else {
+    art = `<path d="M3 2h10v12H3z" fill="${dark}"/><path d="M4 3h8v10H4z" fill="${color}"/><path d="M5 4h6v2H5z" fill="${light}"/><path d="M5 8h2v2H5z" fill="${dark}" opacity=".45"/>`;
+  }
+  const svg = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" shape-rendering="crispEdges">${art}</svg>`;
+  return `linear-gradient(${angle}deg, transparent 0%, transparent 100%), url("data:image/svg+xml,${encodeURIComponent(svg)}")`;
 }

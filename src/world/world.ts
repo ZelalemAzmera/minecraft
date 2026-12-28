@@ -587,8 +587,30 @@ export class WorldManager implements World {
     
     if (canHarvest) {
       if (def.drops) {
+        const rollCount = (d: { count: number; countMax?: number }): number => {
+          if (d.countMax === undefined || d.countMax <= d.count) return d.count;
+          return d.count + Math.floor(Math.random() * (d.countMax - d.count + 1));
+        };
+        const groups = new Map<number, typeof def.drops>();
         for (const drop of def.drops) {
-          if (Math.random() < drop.chance) drops.push({ type: drop.item, count: drop.count });
+          if (drop.group === undefined) {
+            if (Math.random() < drop.chance) drops.push({ type: drop.item, count: rollCount(drop) });
+          } else {
+            const list = groups.get(drop.group) ?? [];
+            list.push(drop);
+            groups.set(drop.group, list);
+          }
+        }
+        // One roll per group: pick at most one alternative (for example flint vs gravel).
+        for (const list of groups.values()) {
+          let roll = Math.random();
+          for (const drop of list) {
+            roll -= drop.chance;
+            if (roll < 0) {
+              drops.push({ type: drop.item, count: rollCount(drop) });
+              break;
+            }
+          }
         }
       } else if (def.stackSize > 0) {
         // Most blocks drop themselves unless their definition overrides it.
@@ -743,6 +765,10 @@ export class WorldManager implements World {
     // applying gravity/collision here would tunnel them through terrain.
     if (entity.type === EntityType.ENDER_DRAGON || entity.type === EntityType.GHAST) {
       entity.age++;
+      return;
+    }
+    if (entity.type === EntityType.ITEM && entity.age > 3600) {
+      this.removeEntity(entity.id);
       return;
     }
     // Apply gravity

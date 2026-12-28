@@ -9,6 +9,7 @@ import { SavedPlayerState } from '../world/persistence';
 import { TradingUI } from '../ui/tradingUI';
 import { buildNetherPortal } from '../world/nether';
 import { buildEndPortal } from '../world/end';
+import { getSnowLayerHeight } from '../world/surfaces';
 import { FallTracker } from './fall';
 import { initAudio, playSfx } from '../audio';
 
@@ -32,14 +33,6 @@ export interface InputState {
   hotbarSlots: boolean[]; // 1-9 keys
   inventory: boolean;
   drop: boolean;
-  swapHands: boolean;
-  pickup: boolean;
-  chat: boolean;
-  commands: boolean;
-  screenshot: boolean;
-  togglePerspective: boolean;
-  debug: boolean;
-  fullscreen: boolean;
 }
 
 /** Default input state */
@@ -62,14 +55,6 @@ export const DEFAULT_INPUT: InputState = {
   hotbarSlots: new Array(9).fill(false),
   inventory: false,
   drop: false,
-  swapHands: false,
-  pickup: false,
-  chat: false,
-  commands: false,
-  screenshot: false,
-  togglePerspective: false,
-  debug: false,
-  fullscreen: false,
 };
 
 // Physics constants
@@ -100,6 +85,10 @@ export class PlayerController {
   private lookDragDistance: number = 0;
   private cameraHeight: number = 1.62; // Eye height
   private cameraWidth: number = 0.6;
+  // Physics advances at 20 Hz while the browser can render much faster. Keep
+  // the last two simulation camera positions so rendering can blend between them.
+  private previousCameraPosition = new THREE.Vector3();
+  private currentCameraPosition = new THREE.Vector3();
   
   // Interaction
   private reachDistance: number = 5; // Survival reach
@@ -216,6 +205,8 @@ export class PlayerController {
       this.state.position.y + this.cameraHeight,
       this.state.position.z
     );
+    this.previousCameraPosition.copy(this.camera.position);
+    this.currentCameraPosition.copy(this.camera.position);
   }
   
   /** Set up pointer lock for mouse look */
@@ -289,14 +280,7 @@ export class PlayerController {
       case 'ControlLeft': this.input.sneak = true; break;
       case 'KeyF': this.input.fly = true; break;
       case 'KeyE': this.input.inventory = true; break;
-      case 'KeyQ': this.input.drop = true; break;
-      case 'KeyF1': this.input.debug = true; break;
-      case 'KeyF2': this.input.screenshot = true; break;
-      case 'KeyF3': this.input.debug = true; break;
-      case 'KeyF5': this.input.togglePerspective = true; break;
-      case 'KeyT': this.input.chat = true; break;
-      case 'Slash': this.input.commands = true; break;
-      case 'KeyF11': this.input.fullscreen = true; break;
+      case 'KeyQ': if (!event.repeat) this.input.drop = true; break;
       
       // Hotbar slots
       case 'Digit1': this.input.hotbarSlots[0] = true; this.selectSlot(0); break;
@@ -324,13 +308,6 @@ export class PlayerController {
       case 'KeyF': this.input.fly = false; break;
       case 'KeyE': this.input.inventory = false; break;
       case 'KeyQ': this.input.drop = false; break;
-      case 'KeyF1': this.input.debug = false; break;
-      case 'KeyF2': this.input.screenshot = false; break;
-      case 'KeyF3': this.input.debug = false; break;
-      case 'KeyF5': this.input.togglePerspective = false; break;
-      case 'KeyT': this.input.chat = false; break;
-      case 'Slash': this.input.commands = false; break;
-      case 'KeyF11': this.input.fullscreen = false; break;
     }
   }
   
@@ -410,6 +387,11 @@ export class PlayerController {
   update(deltaTime: number): void {
     this.hurtCooldown = Math.max(0, this.hurtCooldown - deltaTime);
     if (this.state.health <= 0) return; // dead until respawn
+    if (this.input.drop) {
+      this.dropSelectedItem();
+      this.input.drop = false;
+    }
+    this.previousCameraPosition.copy(this.currentCameraPosition);
     // Handle sprint toggle
     if (this.input.sprint && this.state.isGrounded && !this.state.isSneaking && this.state.hunger > 6) {
       this.state.isSprinting = true;
@@ -433,7 +415,7 @@ export class PlayerController {
     }
 
     // Fall damage: track the fall while airborne and hurt on a hard landing.
-    this.fallTracker.update(this.state.velocity.y, this.state.isGrounded);
+    this.fallTracker.update(this.state.velocity.y, this.state.isGrounded, deltaTime);
     if (!wasGrounded && this.state.isGrounded) {
       const fallDamage = this.fallTracker.takeLandedDamage();
       if (fallDamage > 0) this.damage(fallDamage, 'fall');
@@ -445,7 +427,10 @@ export class PlayerController {
       this.stepSoundTimer += deltaTime;
       if (this.stepSoundTimer >= 0.4) {
         this.stepSoundTimer = 0;
-        playSfx('step');
+        const feetX = Math.floor(this.state.position.x);
+        const feetY = Math.floor(this.state.position.y - 0.1);
+        const feetZ = Math.floor(this.state.position.z);
+        playSfx('step', this.world.getBlock(feetX, feetY, feetZ));
       }
     } else {
       this.stepSoundTimer = 0;
@@ -453,6 +438,7 @@ export class PlayerController {
 
     // Update world position
     this.world.setPlayerPosition(this.state.position);
+    this.collectDroppedItems();
     
     // Update camera position
     this.updateCameraPosition(deltaTime);
@@ -625,17 +611,32 @@ export class PlayerController {
     
     // Y-axis collision (ground/ceiling)
     if (this.state.velocity.y < 0) {
-      // Check ground - check one block below feet
-      const groundY = Math.floor(feetY - 0.01); // Slight epsilon to handle exact block boundaries
+      // A block beside the player's feet can overlap the X/Z radius while its
+      // top is still above the player. Treating that as ground lets the player
+      // climb tall walls, so only land on a surface crossed while falling.
+      const firstGroundY = Math.floor(feetY);
+      let landingTop: number | null = null;
       for (let x = minX; x <= maxX; x++) {
         for (let z = minZ; z <= maxZ; z++) {
-          const block = this.world.getBlock(x, groundY, z);
-          if (block !== BlockType.AIR && isSolidBlock(block)) {
-            this.state.position.y = groundY + 1;
-            this.state.velocity.y = 0;
-            this.state.isGrounded = true;
+          // Check the block containing the feet and the one immediately below;
+          // the latter also covers thin snow layers above the block top.
+          for (let groundY = firstGroundY; groundY >= firstGroundY - 1; groundY--) {
+            const block = this.world.getBlock(x, groundY, z);
+            if (block === BlockType.AIR || !isSolidBlock(block)) continue;
+            const top = groundY + 1 + getSnowLayerHeight(block, this.world.getBiome(x, z));
+            // Snow sits slightly above the block top, so allow a fall that
+            // starts at the base top to settle onto that thin surface too.
+            if (previousPosition.y >= groundY + 1 - 1e-6 && feetY <= top + 1e-6 &&
+                (landingTop === null || top > landingTop)) {
+              landingTop = top;
+            }
           }
         }
+      }
+      if (landingTop !== null) {
+        this.state.position.y = landingTop;
+        this.state.velocity.y = 0;
+        this.state.isGrounded = true;
       }
     } else if (this.state.velocity.y > 0) {
       // Check ceiling
@@ -734,12 +735,26 @@ export class PlayerController {
   /** Update camera position with bobbing */
   private updateCameraPosition(deltaTime: number): void {
     const bobOffset = this.calculateBobbing(deltaTime);
-    
-    this.camera.position.set(
+    this.currentCameraPosition.set(
       this.state.position.x,
       this.state.position.y + this.cameraHeight + bobOffset.y,
       this.state.position.z
     );
+    this.camera.position.copy(this.currentCameraPosition);
+  }
+
+  /** Blend fixed-step camera positions for smooth rendering between physics ticks. */
+  interpolateCamera(alpha: number): void {
+    const blend = this.state.health <= 0 ? 1 : Math.max(0, Math.min(1, alpha));
+    this.camera.position.lerpVectors(this.previousCameraPosition, this.currentCameraPosition, blend);
+  }
+
+  /** Snap both interpolation endpoints after a teleport or restored position. */
+  private snapCameraPosition(position: Vec3): void {
+    const cameraPosition = new THREE.Vector3(position.x, position.y + this.cameraHeight, position.z);
+    this.previousCameraPosition.copy(cameraPosition);
+    this.currentCameraPosition.copy(cameraPosition);
+    this.camera.position.copy(cameraPosition);
   }
   
   /** Calculate view bobbing */
@@ -861,7 +876,7 @@ export class PlayerController {
     this.hungerExhaustion += 0.1;
     this.onAttack?.(damage, result.killed, type);
     if (result.killed) {
-      for (const drop of result.drops) this.addToInventory(drop);
+      for (const drop of result.drops) this.spawnDroppedItem(drop, entity.position);
       if (result.experience > 0) this.addExperience(result.experience);
       this.onMobKilled?.(type, result.drops, result.experience);
     }
@@ -887,6 +902,7 @@ export class PlayerController {
     this.state.saturation = next.saturation;
     item.count--;
     if (item.count <= 0) this.state.inventory.slots[this.state.selectedSlot] = null;
+    playSfx('eat');
     this.onHungerChange?.(this.state.hunger);
     this.onInventoryChange?.();
     return true;
@@ -965,12 +981,12 @@ export class PlayerController {
         // Block broken
         const toolStats = this.getToolStats(tool);
         const drops = this.world.breakBlock(x, y, z, toolStats.type, toolStats.level);
-        playSfx('break');
+        playSfx('break', block);
         this.onBlockBreak?.(x, y, z, drops);
         
-        // Add drops to inventory
+        // Dropped items remain in the world until the player walks close enough.
         for (const drop of drops) {
-          this.addToInventory(drop);
+          this.spawnDroppedItem(drop, { x: x + 0.5, y: y + 0.7, z: z + 0.5 });
         }
         
         this.breakingBlock = null;
@@ -1037,7 +1053,7 @@ export class PlayerController {
     
     // Place block, then consume the item only when placement actually succeeded.
     if (!this.world.setBlock(x, y, z, item.type as BlockType)) return;
-    playSfx('place');
+    playSfx('place', item.type as BlockType);
     if (this.state.gamemode !== GameMode.CREATIVE) {
       item.count--;
       if (item.count <= 0) {
@@ -1100,6 +1116,61 @@ export class PlayerController {
     
     return false; // Inventory full
   }
+
+  /** Toss one item from the selected stack in front of the player. */
+  private dropSelectedItem(): void {
+    const selected = this.getSelectedItem();
+    if (!selected || selected.count <= 0) return;
+    const direction = new THREE.Vector3();
+    this.camera.getWorldDirection(direction);
+    this.spawnDroppedItem({ type: selected.type, count: 1 }, {
+      x: this.state.position.x + direction.x * 0.65,
+      y: this.state.position.y + this.cameraHeight * 0.72,
+      z: this.state.position.z + direction.z * 0.65,
+    }, { x: direction.x * 2.1, y: 2.2 + direction.y * 0.6, z: direction.z * 2.1 });
+    selected.count--;
+    if (selected.count <= 0) this.state.inventory.slots[this.state.selectedSlot] = null;
+    this.onInventoryChange?.();
+  }
+
+  /** Spawn a small physical item stack with a gentle outward toss. */
+  private spawnDroppedItem(item: ItemStack, position: Vec3, velocity?: Vec3): void {
+    if (item.count <= 0) return;
+    const angle = Math.random() * Math.PI * 2;
+    this.world.spawnEntity({
+      type: EntityType.ITEM,
+      position: { ...position },
+      velocity: velocity ?? { x: Math.cos(angle) * 1.1, y: 1.7, z: Math.sin(angle) * 1.1 },
+      rotation: { x: 0, y: angle, z: 0 },
+      health: 1,
+      maxHealth: 1,
+      onGround: false,
+      age: 0,
+      data: { itemType: item.type, count: item.count },
+    });
+  }
+
+  /** Pick up nearby item stacks, leaving any unaccepted amount in the world. */
+  private collectDroppedItems(): void {
+    const pickupRadiusSq = 1.65 * 1.65;
+    for (const entity of this.world.getEntities()) {
+      if (entity.type !== EntityType.ITEM || entity.age < 8) continue;
+      const dx = entity.position.x - this.state.position.x;
+      const dy = entity.position.y - (this.state.position.y + 0.6);
+      const dz = entity.position.z - this.state.position.z;
+      if (dx * dx + dy * dy + dz * dz > pickupRadiusSq) continue;
+      const type = Number(entity.data.itemType);
+      const count = Math.max(0, Math.floor(Number(entity.data.count)));
+      if (!Number.isFinite(type) || count <= 0) {
+        this.world.removeEntity(entity.id);
+        continue;
+      }
+      const remainder: ItemStack = { type: type as BlockType | ItemType, count };
+      this.addToInventory(remainder);
+      if (remainder.count <= 0) this.world.removeEntity(entity.id);
+      else entity.data.count = remainder.count;
+    }
+  }
   
   /** Damage player */
   damage(amount: number, source?: string): void {
@@ -1129,7 +1200,7 @@ export class PlayerController {
     this.hungerExhaustion = 0;
     this.fallTracker.reset();
     this.clearAllInput();
-    this.camera.position.set(spawn.x, spawn.y + this.cameraHeight, spawn.z);
+    this.snapCameraPosition(spawn);
     this.onHealthChange?.(this.state.health);
     this.onHungerChange?.(this.state.hunger);
   }
@@ -1209,7 +1280,7 @@ export class PlayerController {
     this.starvationTimer = 0;
     this.hungerExhaustion = 0;
     this.updateCameraRotation();
-    this.camera.position.set(this.state.position.x, this.state.position.y + this.cameraHeight, this.state.position.z);
+    this.snapCameraPosition(this.state.position);
     this.onHealthChange?.(this.state.health);
     this.onHungerChange?.(this.state.hunger);
     this.onInventoryChange?.();
@@ -1278,6 +1349,9 @@ export class PlayerController {
       this.state.isFlying = true;
       this.state.health = this.state.maxHealth;
       this.state.hunger = this.state.maxHunger;
+    } else {
+      this.state.isFlying = false;
+      this.state.velocity.y = 0;
     }
   }
 
@@ -1286,7 +1360,7 @@ export class PlayerController {
     this.state.position = { ...position };
     this.state.velocity = { x: 0, y: 0, z: 0 };
     this.fallTracker.reset();
-    this.camera.position.set(position.x, position.y + this.cameraHeight, position.z);
+    this.snapCameraPosition(position);
   }
   
   /** Dispose */

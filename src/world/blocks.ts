@@ -1,4 +1,4 @@
-﻿import { BlockType, ItemType, BlockDefinition, FaceDirection } from '../types';
+import { BlockType, ItemType, BlockDefinition, FaceDirection } from '../types';
 
 export type { BlockDefinition };
 
@@ -1408,4 +1408,12 @@ export function canHarvestBlock(type: BlockType, toolType?: string, toolLevel: n
   if (requiredLevel === 0) return true;
   if (toolType !== def.toolType) return false;
   return toolLevel >= requiredLevel;
+}
+
+// Every ordinary solid block has a useful self-drop unless its definition above
+// gives it a special result (stone, ores, leaves, and gravel do).
+for (const def of BLOCK_DEFINITIONS.values()) {
+  if (!def.drops && def.solid && def.hardness >= 0 && def.id !== BlockType.GLASS && def.id !== BlockType.GLASS_PANE) {
+    def.drops = [{ item: def.id, count: 1, chance: 1 }];
+  }
 }

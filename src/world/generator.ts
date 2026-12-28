@@ -10,6 +10,7 @@ import {
   endSurfaceHeight, endPillarPositions, StrongholdRoom,
 } from './end';
 import { VillageSite, buildVillageLayout, groupLayoutByColumn, VILLAGE_RADIUS, VILLAGE_FLATTEN_MARGIN } from './village';
+import { getSnowLayerHeight } from './surfaces';
 
 /** Fast pseudo-random number generator */
 export class Random {
@@ -1244,7 +1245,8 @@ export class WorldGenerator {
           }
           if (!bodyClear) continue;
 
-          const position = { x: x + 0.5, y: height + 1, z: z + 0.5 };
+          const snowHeight = getSnowLayerHeight(ground, chunk.getBiome(local.x, local.z));
+          const position = { x: x + 0.5, y: height + 1 + snowHeight, z: z + 0.5 };
           if (woodInChunk(chunk) >= 4) return position;
           if (!fallback) fallback = position;
         }

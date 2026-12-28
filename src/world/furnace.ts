@@ -4,8 +4,8 @@ import { getBlockDefinition } from './blocks';
 /** Ticks required to smelt one item (10 seconds at 20 TPS, like Minecraft). */
 export const FURNACE_COOK_TIME = 200;
 
-/** Input item -> smelted output item. */
-const SMELTING_RECIPES: Record<number, number> = {
+/** Original smelting recipes supported by this compact survival game. */
+const LEGACY_SMELTING_RECIPES: Record<number, number> = {
   [BlockType.IRON_ORE]: ItemType.IRON_INGOT,
   [BlockType.GOLD_ORE]: ItemType.GOLD_INGOT,
   [BlockType.SAND]: BlockType.GLASS,
@@ -27,8 +27,19 @@ const ITEM_FUEL: Record<number, number> = {
   [ItemType.STICK]: 100,
 };
 
+/** Input item -> output item. */
+const SMELTING_RECIPES: Record<number, { output: number; count: number }> = {};
+for (const [input, output] of Object.entries(LEGACY_SMELTING_RECIPES)) {
+  const key = Number(input);
+  SMELTING_RECIPES[key] = { output, count: 1 };
+}
+
 export function getSmeltingResult(inputType: number): number | null {
-  return SMELTING_RECIPES[inputType] ?? null;
+  return SMELTING_RECIPES[inputType]?.output ?? null;
+}
+
+export function getSmeltingCount(inputType: number): number {
+  return SMELTING_RECIPES[inputType]?.count ?? 1;
 }
 
 /** Burn time in ticks for a fuel item stack type (0 = not a fuel). */
@@ -94,10 +105,11 @@ export function tickFurnace(blockEntity: BlockEntity): void {
         cookTime = 0;
         input.count--;
         if (input.count <= 0) inv[0] = null;
+        const resultCount = getSmeltingCount(input.type);
         if (output) {
-          output.count++;
+          output.count += resultCount;
         } else {
-          inv[2] = { type: resultType as BlockType | ItemType, count: 1 };
+          inv[2] = { type: resultType as BlockType | ItemType, count: resultCount };
         }
       }
     } else {

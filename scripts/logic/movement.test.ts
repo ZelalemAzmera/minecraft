@@ -3,7 +3,45 @@ import assert from 'node:assert/strict';
 import * as THREE from 'three';
 import { PlayerController } from '../../src/player/controller.ts';
 import { WorldManager } from '../../src/world/world.ts';
-import { BlockType } from '../../src/types/index.ts';
+import { BlockType, GameMode } from '../../src/types/index.ts';
+
+test('camera interpolation blends between fixed-step player positions', () => {
+  const canvas = {
+    addEventListener() {},
+    focus() {},
+    requestPointerLock() { return Promise.resolve(); },
+  };
+  (globalThis as any).document = {
+    activeElement: canvas,
+    pointerLockElement: null,
+    addEventListener() {},
+    getElementById() { return null; },
+  };
+
+  const world = new WorldManager({ seed: 18 });
+  world.getChunk({ x: 0, z: 0 });
+  const camera = new THREE.PerspectiveCamera();
+  const player = new PlayerController(world, camera, { domElement: canvas } as any, {
+    position: { x: 8.5, y: 80, z: 8.5 },
+    velocity: { x: 0, y: 0, z: 0 },
+    gamemode: GameMode.CREATIVE,
+  });
+  (player as any).input.forward = true;
+
+  player.update(0.05);
+  const next = camera.position.clone();
+  player.interpolateCamera(0);
+  const previous = camera.position.clone();
+  player.interpolateCamera(0.5);
+  const midpoint = camera.position.clone();
+  player.interpolateCamera(1);
+  const current = camera.position.clone();
+
+  assert.ok(previous.distanceTo(next) > 0.1, 'the simulation tick should move the camera');
+  assert.ok(current.distanceTo(next) < 1e-9, 'alpha 1 should show the latest simulation position');
+  assert.ok(midpoint.distanceTo(previous.clone().lerp(next, 0.5)) < 1e-9,
+    'alpha 0.5 should place the camera halfway between ticks');
+});
 
 test('survival W/S follow the camera and a wall stops only forward motion', () => {
   const listeners = new Map<string, Function>();

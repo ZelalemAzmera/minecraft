@@ -20,13 +20,7 @@ import { getItemIconColor } from './ui/itemIcons';
 import { NETHER_START, NETHER_LAVA_LEVEL, travelToPortal } from './world/nether';
 import { END_CENTER_X, END_CENTER_Z, END_START, travelToEndPortal } from './world/end';
 import { worldToChunkPos } from './world/chunk';
-import { inject } from '@vercel/analytics';
-import { injectSpeedInsights } from '@vercel/speed-insights';
-
-// Vercel Web Analytics + Speed Insights (collect page views and real-user
-// performance data on Vercel deployments; harmless no-ops elsewhere).
-inject();
-injectSpeedInsights();
+import { getBlockDefinition, isSolidBlock } from './world/blocks';
 
 const SIMULATION_STEP = 1 / 20;
 const MAX_SIMULATION_STEPS = 5;
@@ -158,13 +152,28 @@ private blockEntityOpen: boolean = false;
   
   /** Initialize Three.js */
   private initThreeJS(): void {
-    // Renderer
-    this.renderer = new THREE.WebGLRenderer({
-      canvas: this.canvas,
-      antialias: false,
-      alpha: false,
-      powerPreference: 'high-performance',
-    });
+    // Let the browser choose the GPU first. A forced high-performance adapter
+    // can fail on laptops, remote desktops and browsers with hybrid graphics.
+    try {
+      this.renderer = new THREE.WebGLRenderer({
+        canvas: this.canvas,
+        antialias: false,
+        alpha: false,
+        powerPreference: 'default',
+      });
+    } catch (defaultError) {
+      // Some browser/driver combinations expose only the low-power adapter.
+      try {
+        this.renderer = new THREE.WebGLRenderer({
+          canvas: this.canvas,
+          antialias: false,
+          alpha: false,
+          powerPreference: 'low-power',
+        });
+      } catch {
+        throw defaultError;
+      }
+    }
     this.renderer.setSize(window.innerWidth, window.innerHeight);
     this.renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
     this.renderer.shadowMap.enabled = false; // Disable for performance
@@ -380,21 +389,19 @@ private blockEntityOpen: boolean = false;
           this.debugMode = !this.debugMode;
           toggleDebugOverlay(this.hudContainer, this.debugMode);
           break;
-        case 'f5':
-        case 'F5':
-          // Toggle perspective (not implemented)
-          break;
         case 'f11':
         case 'F11':
           e.preventDefault();
           this.toggleFullscreen();
           break;
-        case 't':
-        case 'T':
-          // Chat (not fully implemented)
-          break;
-        case '/':
-          // Commands (not implemented)
+        case 'g':
+        case 'G':
+          if (!e.repeat && !this.isPaused) {
+            const nextMode = this.player.getState().gamemode === GameMode.CREATIVE ? GameMode.SURVIVAL : GameMode.CREATIVE;
+            this.player.setGameMode(nextMode);
+            addChatMessage(this.hudContainer, `Mode: ${nextMode === GameMode.CREATIVE ? 'Creative' : 'Survival'}`, 'system');
+            this.updateHUD();
+          }
           break;
         case '1': case '2': case '3': case '4': case '5':
         case '6': case '7': case '8': case '9':
@@ -413,7 +420,7 @@ private blockEntityOpen: boolean = false;
       if (locked) {
         this.everHadPointerLock = true;
         this.expectedPointerUnlock = false;
-        document.getElementById('play-hint')?.classList.add('hidden');
+        if (this.worldReady) document.getElementById('play-hint')?.classList.add('hidden');
         return;
       }
       const expected = this.expectedPointerUnlock;
@@ -446,6 +453,12 @@ private blockEntityOpen: boolean = false;
   /** Start game loop */
   private start(): void {
     this.isRunning = true;
+    showStartupHint('Loading world…', 'Preparing nearby terrain');
+    // Pointer lock can be denied in embedded browsers. Keep a click-to-focus
+    // path available there, but do not let an early click hide the loading UI.
+    this.canvas.addEventListener('click', () => {
+      if (this.worldReady) document.getElementById('play-hint')?.classList.add('hidden');
+    });
     
     // Initialize world asynchronously
     this.world.initialize().then(() => {
@@ -469,6 +482,11 @@ private blockEntityOpen: boolean = false;
       this.worldReady = true;
       this.lastAutosaveAt = performance.now();
       this.updateHUD();
+      if (document.pointerLockElement === this.canvas) {
+        document.getElementById('play-hint')?.classList.add('hidden');
+      } else {
+        showStartupHint('Click to play', '', true);
+      }
       
       // Force first frame to have small deltaTime
       this.clock.getDelta(); // Reset deltaTime
@@ -476,6 +494,7 @@ private blockEntityOpen: boolean = false;
       this.animate();
     }).catch(err => {
       console.error('World initialization failed:', err);
+      showStartupHint('World failed to load', 'Reload the page to try again');
     });
   }
   
@@ -517,6 +536,12 @@ private blockEntityOpen: boolean = false;
     
     // Keep an open block-entity UI (e.g. furnace progress) live between ticks.
     if (this.blockEntityUI) this.blockEntityUI.update();
+
+    // Physics runs at a fixed 20 Hz. Blend the camera toward the next tick so
+    // movement and walk bobbing stay smooth at the browser's render rate.
+    this.player.interpolateCamera(this.isPaused || uiOpen
+      ? 1
+      : this.simulationAccumulator / SIMULATION_STEP);
     
     // Render block meshes
     this.blockRenderer.render(elapsedTime);
@@ -701,6 +726,15 @@ private blockEntityOpen: boolean = false;
     const hit = this.world.raycast(origin, direction, 5);
     if (hit) this.blockRenderer.showHighlight(hit, hit.face as FaceDirection);
     else this.blockRenderer.hideHighlight();
+
+    const selected = this.player.getSelectedItem();
+    const definition = selected ? getBlockDefinition(selected.type as BlockType) : undefined;
+    const placement = selected && definition?.solid ? this.world.getPlacePosition(origin, direction, 5) : null;
+    if (placement && !isSolidBlock(this.world.getBlock(placement.x, placement.y, placement.z))) {
+      this.blockRenderer.showPlacementPreview(placement);
+    } else {
+      this.blockRenderer.hidePlacementPreview();
+    }
   }
 
   /** Update chunk meshes */
@@ -1077,6 +1111,19 @@ private blockEntityOpen: boolean = false;
 /** Initialize game when DOM is ready */
 let game: Game | null = null;
 
+function showStartupHint(title: string, status: string, showControls = false): void {
+  const hint = document.getElementById('play-hint');
+  const titleElement = document.getElementById('play-hint-title');
+  const statusElement = document.getElementById('play-hint-status');
+  const controls = document.getElementById('play-controls') as HTMLElement | null;
+  if (!hint || !titleElement || !statusElement || !controls) return;
+  titleElement.textContent = title;
+  statusElement.textContent = status;
+  statusElement.hidden = !status;
+  controls.hidden = !showControls;
+  hint.classList.remove('hidden');
+}
+
 export function initGame(): void {
   const canvas = document.getElementById('game-canvas') as HTMLCanvasElement;
   if (!canvas) {
@@ -1084,7 +1131,18 @@ export function initGame(): void {
     return;
   }
   
-  game = new Game(canvas);
+  try {
+    game = new Game(canvas);
+  } catch (error) {
+    console.error('Game startup failed:', error);
+    const detail = error instanceof Error ? error.message : String(error);
+    if (/WebGLRenderer: Error creating WebGL context/i.test(detail)) {
+      showStartupHint('WebGL is unavailable', 'Enable Chrome graphics acceleration, relaunch Chrome, then reload this page');
+    } else {
+      showStartupHint('Game could not start', detail.slice(0, 140) || 'Check the browser console');
+    }
+    return;
+  }
   
   // Expose for debugging
   (window as any).game = game;

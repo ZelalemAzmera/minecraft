@@ -4,7 +4,7 @@
     <meta charset="UTF-8" />
     <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <title>Minecraft Replica</title>
+    <title>Stonewild</title>
     <style>
       * {
         margin: 0;
@@ -41,15 +41,20 @@
       }
       #play-hint strong { display: block; font-size: 28px; margin-bottom: 8px; }
       #play-hint small { display: block; font-size: 13px; color: #ddd; }
+      #play-hint .play-controls { margin-top: 8px; }
       #play-hint.hidden { display: none; }
     </style>
   </head>
   <body>
-    <canvas id="game-canvas" tabindex="0" role="application" aria-label="Minecraft game world. Click to capture the mouse and play."></canvas>
+    <canvas id="game-canvas" tabindex="0" role="application" aria-label="Stonewild voxel world. Click to capture the mouse and play."></canvas>
     <div id="play-hint">
-      <strong>Click to play</strong>
-      <small>WASD move · Mouse look / Right-drag · Space jump</small>
-      <small>Left click break · Right click place · E inventory · Esc pause</small>
+      <strong id="play-hint-title">Loading world…</strong>
+      <small id="play-hint-status">Preparing nearby terrain</small>
+      <div id="play-controls" class="play-controls" hidden>
+        <small>WASD move · Mouse look · Space jump · Shift sprint · Ctrl sneak</small>
+        <small>Left click mine · Right click place/use · E inventory · 1–9 hotbar</small>
+        <small>G survival/creative · F flight in creative · F3 debug · Esc pause</small>
+      </div>
     </div>
     <script type="module" src="/src/main.ts"></script>
   </body>

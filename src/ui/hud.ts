@@ -1,9 +1,12 @@
 import { PlayerState, GameMode, ItemStack, BlockType, ItemType } from '../types';
 import { getBlockDefinition, BLOCK_DEFINITIONS } from '../world/blocks';
 import { getItemIcon } from './itemIcons';
+import { UI_SPRITES } from './gameArt';
 
-/** HUD element positions */
-const HUD_SCALE = 1; // Can be adjusted for UI scale
+/** Keep the classic 182-pixel Java HUD proportional across common viewport sizes. */
+function getHudScale(): number {
+  return Math.max(1, Math.min(1.6, window.innerWidth / 850, window.innerHeight / 480));
+}
 
 /** Create HUD container */
 export function createHUD(): HTMLElement {
@@ -19,7 +22,11 @@ export function createHUD(): HTMLElement {
     z-index: 100;
     font-family: 'Minecraft', 'Minecraftia', monospace;
     image-rendering: pixelated;
+    --hud-scale: ${getHudScale()};
   `;
+  window.addEventListener('resize', () => {
+    container.style.setProperty('--hud-scale', String(getHudScale()));
+  }, { passive: true });
   
   // Crosshair
   const crosshair = document.createElement('div');
@@ -29,13 +36,72 @@ export function createHUD(): HTMLElement {
     top: 50%;
     left: 50%;
     transform: translate(-50%, -50%);
-    width: 16px;
-    height: 16px;
-    background-image: url('data:image/svg+xml;utf8,<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 16 16"><rect x="7" y="0" width="2" height="7" fill="white"/><rect x="7" y="9" width="2" height="7" fill="white"/><rect x="0" y="7" width="7" height="2" fill="white"/><rect x="9" y="7" width="7" height="2" fill="white"/><rect x="7" y="7" width="2" height="2" fill="black"/></svg>');
-    background-size: 16px 16px;
+    width: 15px;
+    height: 15px;
+    background-image: ${UI_SPRITES.crosshair};
+    background-size: 15px 15px;
+    image-rendering: pixelated;
     pointer-events: none;
   `;
   container.appendChild(crosshair);
+
+  // First-person held item and sleeve, kept in the HUD so the selected stack
+  // follows the same inventory state as the hotbar.
+  const heldItem = document.createElement('div');
+  heldItem.id = 'held-item';
+  heldItem.style.cssText = `
+    position: absolute;
+    right: clamp(20px, 7vw, 110px);
+    bottom: clamp(58px, 10.5vh, 100px);
+    width: 124px;
+    height: 142px;
+    transform: scale(0.72);
+    transform-origin: bottom right;
+    display: none;
+    image-rendering: pixelated;
+    filter: drop-shadow(3px 4px 0 rgba(0,0,0,.45));
+  `;
+  const sleeve = document.createElement('div');
+  sleeve.style.cssText = `
+    position: absolute;
+    right: 16px;
+    bottom: -24px;
+    width: 53px;
+    height: 82px;
+    background: linear-gradient(90deg, #365a85 0 18%, #4d75a5 18% 78%, #314d73 78%);
+    border: 3px solid #222;
+    box-sizing: border-box;
+    transform: rotate(-18deg);
+    transform-origin: bottom center;
+  `;
+  const hand = document.createElement('div');
+  hand.style.cssText = `
+    position: absolute;
+    right: 31px;
+    bottom: 40px;
+    width: 42px;
+    height: 42px;
+    background: linear-gradient(135deg, #d8ad83 0 45%, #bd8d65 46% 100%);
+    border: 3px solid #30251e;
+    box-sizing: border-box;
+    transform: rotate(-18deg);
+  `;
+  const heldIcon = document.createElement('div');
+  heldIcon.id = 'held-item-icon';
+  heldIcon.style.cssText = `
+    position: absolute;
+    right: 46px;
+    bottom: 61px;
+    width: 60px;
+    height: 60px;
+    background-position: center;
+    background-size: contain;
+    background-repeat: no-repeat;
+    image-rendering: pixelated;
+    transform: rotate(-16deg);
+  `;
+  heldItem.append(sleeve, hand, heldIcon);
+  container.appendChild(heldItem);
   
   // Hotbar
   const hotbar = document.createElement('div');
@@ -44,55 +110,42 @@ export function createHUD(): HTMLElement {
     position: absolute;
     bottom: 20px;
     left: 50%;
-    transform: translateX(-50%);
-    display: flex;
-    gap: 4px;
-    padding: 4px;
-    background: rgba(0, 0, 0, 0.5);
-    border-radius: 4px;
-    border: 2px solid #333;
-    box-shadow: 0 0 10px rgba(0,0,0,0.5);
+    width: 182px;
+    height: 22px;
+    transform: translateX(-50%) scale(var(--hud-scale));
+    transform-origin: bottom center;
+    background: ${UI_SPRITES.hotbar} no-repeat left top / 182px 22px;
   `;
+
+  const selection = document.createElement('div');
+  selection.className = 'hotbar-selection';
+  selection.style.cssText = `
+    position: absolute;
+    left: -1px;
+    top: -1px;
+    width: 24px;
+    height: 23px;
+    background: ${UI_SPRITES.hotbarSelection} no-repeat center / 24px 23px;
+    pointer-events: none;
+  `;
+  hotbar.appendChild(selection);
   
   for (let i = 0; i < 9; i++) {
     const slot = document.createElement('div');
     slot.className = 'hotbar-slot';
     slot.dataset.slot = i.toString();
-    slot.style.cssText = `
-      width: 40px;
-      height: 40px;
-      background: rgba(0, 0, 0, 0.5);
-      border: 2px solid #555;
-      border-radius: 3px;
-      position: relative;
-      display: flex;
-      align-items: center;
-      justify-content: center;
-      box-sizing: border-box;
-    `;
-    
-    // Slot number
-    const number = document.createElement('span');
-    number.className = 'slot-number';
-    number.textContent = (i + 1) % 10 === 0 ? '10' : ((i + 1) % 10).toString();
-    number.style.cssText = `
-      position: absolute;
-      top: 1px;
-      left: 2px;
-      font-size: 10px;
-      color: #aaa;
-      pointer-events: none;
-      text-shadow: 1px 1px 0 black;
-    `;
-    slot.appendChild(number);
+    slot.style.cssText = `position:absolute;top:1px;left:${1 + i * 20}px;width:20px;height:20px;`;
     
     // Item icon
     const icon = document.createElement('div');
     icon.className = 'slot-icon';
     icon.style.cssText = `
-      width: 32px;
-      height: 32px;
-      background-size: 32px 32px;
+      position: absolute;
+      left: 2px;
+      top: 2px;
+      width: 16px;
+      height: 16px;
+      background-size: 16px 16px;
       background-position: center;
       background-repeat: no-repeat;
       image-rendering: pixelated;
@@ -104,12 +157,13 @@ export function createHUD(): HTMLElement {
     count.className = 'slot-count';
     count.style.cssText = `
       position: absolute;
-      bottom: 1px;
-      right: 2px;
-      font-size: 12px;
+      bottom: -1px;
+      right: 0;
+      font-size: 8px;
       color: white;
       pointer-events: none;
-      text-shadow: 1px 1px 0 black;
+      text-shadow: 1px 1px 0 #3f3f3f;
+      line-height: 9px;
     `;
     slot.appendChild(count);
     
@@ -119,9 +173,9 @@ export function createHUD(): HTMLElement {
   container.appendChild(hotbar);
   
   // Health bar
-  const healthBar = document.createElement('div');
-  healthBar.id = 'health-bar';
-  healthBar.style.cssText = `
+  const placeholderHealthBar = document.createElement('div');
+  placeholderHealthBar.id = 'health-bar';
+  placeholderHealthBar.style.cssText = `
     position: absolute;
     bottom: 80px;
     left: 50%;
@@ -142,15 +196,15 @@ export function createHUD(): HTMLElement {
     background-repeat: no-repeat;
     image-rendering: pixelated;
     `;
-    healthBar.appendChild(heart);
+    placeholderHealthBar.appendChild(heart);
   }
   
-  container.appendChild(healthBar);
+  container.appendChild(placeholderHealthBar);
   
   // Hunger bar
-  const hungerBar = document.createElement('div');
-  hungerBar.id = 'hunger-bar';
-  hungerBar.style.cssText = `
+  const placeholderHungerBar = document.createElement('div');
+  placeholderHungerBar.id = 'hunger-bar';
+  placeholderHungerBar.style.cssText = `
     position: absolute;
     bottom: 100px;
     left: 50%;
@@ -171,25 +225,62 @@ export function createHUD(): HTMLElement {
     background-repeat: no-repeat;
     image-rendering: pixelated;
     `;
-    hungerBar.appendChild(drumstick);
+    placeholderHungerBar.appendChild(drumstick);
   }
   
-  container.appendChild(hungerBar);
+  container.appendChild(placeholderHungerBar);
+
+  // Replace the larger placeholder health and food rows with compact 9x9
+  // pixel sprites at the two ends of the 182px status row.
+  placeholderHealthBar.remove();
+  placeholderHungerBar.remove();
+  const statusRow = document.createElement('div');
+  statusRow.id = 'status-row';
+  statusRow.style.cssText = `
+    position: absolute;
+    bottom: 49px;
+    left: 50%;
+    width: 182px;
+    height: 10px;
+    transform: translateX(-50%) scale(var(--hud-scale));
+    transform-origin: bottom center;
+  `;
+  const healthBar = document.createElement('div');
+  healthBar.id = 'health-bar';
+  healthBar.style.cssText = 'position:absolute;left:0;top:0;width:90px;height:9px;display:flex;gap:0;';
+  for (let i = 0; i < 10; i++) {
+    const heart = document.createElement('div');
+    heart.className = 'heart';
+    heart.dataset.index = i.toString();
+    heart.style.cssText = `width:9px;height:9px;background:${UI_SPRITES.heartEmpty} no-repeat left top / 9px 9px;image-rendering:pixelated;`;
+    healthBar.appendChild(heart);
+  }
+  const hungerBar = document.createElement('div');
+  hungerBar.id = 'hunger-bar';
+  hungerBar.style.cssText = 'position:absolute;right:0;top:0;width:90px;height:9px;display:flex;flex-direction:row-reverse;gap:0;';
+  for (let i = 0; i < 10; i++) {
+    const drumstick = document.createElement('div');
+    drumstick.className = 'drumstick';
+    drumstick.dataset.index = i.toString();
+    drumstick.style.cssText = `width:9px;height:9px;background:${UI_SPRITES.foodEmpty} no-repeat left top / 9px 9px;image-rendering:pixelated;`;
+    hungerBar.appendChild(drumstick);
+  }
+  statusRow.append(healthBar, hungerBar);
+  container.appendChild(statusRow);
   
   // Experience bar
   const expBar = document.createElement('div');
   expBar.id = 'exp-bar';
   expBar.style.cssText = `
     position: absolute;
-    bottom: 70px;
+    bottom: 43px;
     left: 50%;
     transform: translateX(-50%);
     width: 182px;
     height: 5px;
-    background: rgba(0, 0, 0, 0.5);
-    border: 1px solid #333;
-    border-radius: 3px;
+    background: ${UI_SPRITES.experienceBackground} no-repeat left top / 182px 5px;
     overflow: hidden;
+    image-rendering: pixelated;
   `;
   
   const expFill = document.createElement('div');
@@ -197,8 +288,7 @@ export function createHUD(): HTMLElement {
   expFill.style.cssText = `
     width: 0%;
     height: 100%;
-    background: linear-gradient(90deg, #00ff00, #00cc00);
-    border-radius: 2px;
+    background: ${UI_SPRITES.experienceProgress} no-repeat left top / 182px 5px;
     transition: width 0.1s linear;
   `;
   expBar.appendChild(expFill);
@@ -310,24 +400,25 @@ export function createHUD(): HTMLElement {
 
 /** Update HUD based on player state */
 export function updateHUD(state: PlayerState, container: HTMLElement): void {
+  const heldItem = container.querySelector('#held-item') as HTMLElement | null;
+  const heldIcon = container.querySelector('#held-item-icon') as HTMLElement | null;
+  const selectedItem = state.inventory.slots[state.selectedSlot];
+  if (heldItem && heldIcon) {
+    heldItem.style.display = selectedItem ? 'block' : 'none';
+    heldIcon.style.backgroundImage = selectedItem ? getItemIcon(selectedItem.type) : '';
+  }
+
   // Update hotbar
   const hotbar = container.querySelector('#hotbar') as HTMLElement;
   if (hotbar) {
     const slots = hotbar.querySelectorAll('.hotbar-slot');
+    const selection = hotbar.querySelector('.hotbar-selection') as HTMLElement | null;
+    if (selection) selection.style.left = `${state.selectedSlot * 20 - 1}px`;
     slots.forEach((slot, index) => {
       const slotEl = slot as HTMLElement;
       const item = state.inventory.slots[index];
       const icon = slotEl.querySelector('.slot-icon') as HTMLElement;
       const count = slotEl.querySelector('.slot-count') as HTMLElement;
-      
-      // Selected slot highlight
-      if (index === state.selectedSlot) {
-        slotEl.style.borderColor = '#fff';
-        slotEl.style.boxShadow = '0 0 10px rgba(255,255,255,0.5), inset 0 0 10px rgba(255,255,255,0.2)';
-      } else {
-        slotEl.style.borderColor = '#555';
-        slotEl.style.boxShadow = 'none';
-      }
       
       if (item) {
         icon.style.backgroundImage = getItemIcon(item.type);
@@ -351,22 +442,17 @@ export function updateHUD(state: PlayerState, container: HTMLElement): void {
     
     hearts.forEach((heart, index) => {
       const heartEl = heart as HTMLElement;
-      if (index < heartsFull) {
-        heartEl.style.opacity = '1';
-        heartEl.style.filter = 'none';
-      } else if (index === heartsFull && halfHeart) {
-        heartEl.style.opacity = '1';
-        heartEl.style.filter = 'brightness(0.5)';
-      } else {
-        heartEl.style.opacity = '0.3';
-        heartEl.style.filter = 'grayscale(1)';
-      }
-      
-      // Hide extra hearts if max health < 20
       if (index >= maxHearts) {
         heartEl.style.display = 'none';
+        return;
+      }
+      heartEl.style.display = 'block';
+      if (index < heartsFull) {
+        heartEl.style.backgroundImage = `${UI_SPRITES.heartFull}`;
+      } else if (index === heartsFull && halfHeart) {
+        heartEl.style.backgroundImage = `${UI_SPRITES.heartHalf}`;
       } else {
-        heartEl.style.display = 'block';
+        heartEl.style.backgroundImage = `${UI_SPRITES.heartEmpty}`;
       }
     });
   }
@@ -382,14 +468,11 @@ export function updateHUD(state: PlayerState, container: HTMLElement): void {
     drumsticks.forEach((drumstick, index) => {
       const drumstickEl = drumstick as HTMLElement;
       if (index < full) {
-        drumstickEl.style.opacity = '1';
-        drumstickEl.style.filter = 'none';
+        drumstickEl.style.backgroundImage = `${UI_SPRITES.foodFull}`;
       } else if (index === full && half) {
-        drumstickEl.style.opacity = '1';
-        drumstickEl.style.filter = 'brightness(0.5)';
+        drumstickEl.style.backgroundImage = `${UI_SPRITES.foodHalf}`;
       } else {
-        drumstickEl.style.opacity = '0.3';
-        drumstickEl.style.filter = 'grayscale(1)';
+        drumstickEl.style.backgroundImage = `${UI_SPRITES.foodEmpty}`;
       }
     });
   }
@@ -402,6 +485,8 @@ export function updateHUD(state: PlayerState, container: HTMLElement): void {
     const expPercent = (state.experience % 100) / 100 * 100; // Placeholder
     expFill.style.width = `${expPercent}%`;
     expLevel.textContent = state.level.toString();
+    const expBar = container.querySelector('#exp-bar') as HTMLElement | null;
+    if (expBar) expBar.style.display = state.experience > 0 || state.level > 0 ? 'block' : 'none';
   }
   
   // Update armor (placeholder)
@@ -433,7 +518,7 @@ export function updateDebugOverlay(
   const localZ = ((state.position.z % 16) + 16) % 16;
   
   debug.innerHTML = `
-    <div><strong>Minecraft Replica Debug</strong></div>
+    <div><strong>Stonewild Debug</strong></div>
     <div>XYZ: ${state.position.x.toFixed(2)} / ${state.position.y.toFixed(2)} / ${state.position.z.toFixed(2)}</div>
     <div>Chunk: ${chunkX} ${chunkZ} | Block: ${localX.toFixed(2)} ${state.position.y.toFixed(0)} ${localZ.toFixed(2)}</div>
     <div>Facing: ${getFacingDirection(state.rotation.y)}</div>
@@ -644,7 +729,7 @@ export function showPauseMenu(container: HTMLElement, callbacks: PauseMenuCallba
       </div>
       <button id="setting-fullscreen" class="mc-menu-btn" type="button" style="margin-top: 10px;">Toggle Fullscreen</button>
       <button id="settings-back-btn" class="mc-menu-btn" type="button">Done</button>
-      <p style="margin-top: 6px; color: #aaa; font-size: 13px;">WASD move · Space jump · E inventory · Esc pause</p>
+      <p style="margin-top: 6px; color: #aaa; font-size: 13px;">WASD move · Space jump · G mode · E inventory · Esc pause</p>
     </div>
   `;
   

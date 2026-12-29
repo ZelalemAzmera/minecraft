@@ -1,0 +1,21 @@
+name: verify
+
+# Fast gate on every push/PR: typecheck + production build + logic tests.
+# The heavy CDP scenarios run in e2e.yml (manual dispatch) or locally.
+
+on:
+  push:
+    branches: [master]
+  pull_request:
+
+jobs:
+  verify:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - run: npm run verify

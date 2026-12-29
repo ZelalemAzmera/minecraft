@@ -21,6 +21,18 @@ import { NETHER_START, NETHER_LAVA_LEVEL, travelToPortal } from './world/nether'
 import { END_CENTER_X, END_CENTER_Z, END_START, travelToEndPortal } from './world/end';
 import { worldToChunkPos } from './world/chunk';
 import { getBlockDefinition, isSolidBlock } from './world/blocks';
+import { inject } from '@vercel/analytics';
+import { injectSpeedInsights } from '@vercel/speed-insights';
+
+// Vercel Web Analytics + Speed Insights. Only enable on real Vercel hosts:
+// the SDKs probe endpoints (e.g. POST /speed-insights/vitals) that do not
+// exist on localhost or in the CDP test harness, and their failures surface
+// as console errors that break the scenario gates.
+const hostname = typeof window !== 'undefined' ? window.location.hostname : '';
+if (hostname.endsWith('.vercel.app')) {
+  inject();
+  injectSpeedInsights();
+}
 
 const SIMULATION_STEP = 1 / 20;
 const MAX_SIMULATION_STEPS = 5;

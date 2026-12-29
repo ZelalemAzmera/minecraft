@@ -1,0 +1,27 @@
+name: e2e
+
+# Heavy CDP real-input scenarios. Runs on demand (Actions tab -> Run workflow)
+# to keep CI fast; windows-latest ships Chrome at the default path used by
+# scripts/test-e2e.mjs.
+
+on: workflow_dispatch
+
+jobs:
+  scenarios:
+    runs-on: windows-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        scenario: [survival, save, combat, nether, end]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - run: npm run build
+      - name: Run scenario
+        run: npm run test:${{ matrix.scenario }}
+        env:
+          TEST_TMP_ROOT: ${{ github.workspace }}\.test-tmp

@@ -335,6 +335,10 @@ private blockEntityOpen: boolean = false;
       this.updateHUD();
     });
 
+    this.player.setOnToolBroke((itemName) => {
+      addChatMessage(this.hudContainer, itemName + ' broke!', 'system');
+    });
+
     this.player.setOnMobKilled((type, drops, experience) => {
       const names: Record<number, string> = {
         1: 'Zombie', 2: 'Skeleton', 3: 'Creeper', 4: 'Spider', 5: 'Enderman',

@@ -12,50 +12,10 @@ import { buildEndPortal } from '../world/end';
 import { getSnowLayerHeight } from '../world/surfaces';
 import { FallTracker } from './fall';
 import { initAudio, playSfx } from '../audio';
-
-/** Input state */
-export interface InputState {
-  forward: boolean;
-  backward: boolean;
-  left: boolean;
-  right: boolean;
-  jump: boolean;
-  sprint: boolean;
-  sneak: boolean;
-  fly: boolean;
-  mouseX: number;
-  mouseY: number;
-  leftClick: boolean;
-  rightClick: boolean;
-  middleClick: boolean;
-  scrollUp: boolean;
-  scrollDown: boolean;
-  hotbarSlots: boolean[]; // 1-9 keys
-  inventory: boolean;
-  drop: boolean;
-}
-
-/** Default input state */
-export const DEFAULT_INPUT: InputState = {
-  forward: false,
-  backward: false,
-  left: false,
-  right: false,
-  jump: false,
-  sprint: false,
-  sneak: false,
-  fly: false,
-  mouseX: 0,
-  mouseY: 0,
-  leftClick: false,
-  rightClick: false,
-  middleClick: false,
-  scrollUp: false,
-  scrollDown: false,
-  hotbarSlots: new Array(9).fill(false),
-  inventory: false,
-  drop: false,
-};
+import { InputState, DEFAULT_INPUT, createInputState } from '../input/inputState';
+import { KeyboardMouseInputSource } from '../input/keyboardMouseSource';
+import { getToolStats as registryToolStats, getItemDisplayName, ToolClass } from '../items/registry';
+import { applyItemWear } from '../items/durability';
 
 // Physics constants
 const WALK_SPEED = 4.317; // blocks per second
@@ -76,13 +36,13 @@ export class PlayerController {
   private camera: THREE.Camera;
   private renderer: THREE.WebGLRenderer;
   private input: InputState;
+  private inputSource: KeyboardMouseInputSource | null = null;
   private state: PlayerState;
   
   // Camera
   private pitch: number = 0;
   private yaw: number = 0;
   private sensitivity: number = 1.0;
-  private lookDragDistance: number = 0;
   private cameraHeight: number = 1.62; // Eye height
   private cameraWidth: number = 0.6;
   // Physics advances at 20 Hz while the browser can render much faster. Keep
@@ -121,6 +81,7 @@ export class PlayerController {
   private onExperienceChange?: (exp: number, level: number) => void;
   private onMobKilled?: (type: number, drops: ItemStack[], experience: number) => void;
   private onAttack?: (damage: number, killed: boolean, type: number) => void;
+  private onToolBroke?: (itemName: string) => void;
   
   constructor(
     world: WorldManager,
@@ -132,7 +93,7 @@ export class PlayerController {
     this.world = world;
     this.camera = camera;
     this.renderer = renderer;
-    this.input = { ...DEFAULT_INPUT };
+    this.input = createInputState();
     
     this.state = {
       position: { x: 0, y: 80, z: 0 },
@@ -209,49 +170,37 @@ export class PlayerController {
     this.currentCameraPosition.copy(this.camera.position);
   }
   
-  /** Set up pointer lock for mouse look */
+  /** Set up input: pointer lock + keyboard/mouse listeners via the input source. */
   private setupPointerLock(): void {
-    const canvas = this.renderer.domElement;
-    
-    canvas.addEventListener('click', () => {
-      canvas.focus();
-      initAudio();
-      document.getElementById('play-hint')?.classList.add('hidden');
-      // Embedded browsers may reject pointer lock; focused-canvas mouse look still works.
-      try {
-        const request = canvas.requestPointerLock();
-        if (request && typeof request.catch === 'function') request.catch(() => {});
-      } catch { /* fallback mouse look below */ }
+    this.inputSource = new KeyboardMouseInputSource(this.renderer.domElement, {
+      input: this.input,
+      onLookDelta: (dx, dy) => this.applyLookDelta(dx, dy),
+      onCanvasClick: () => this.handleCanvasClick(),
+      onSelectHotbarSlot: (index) => this.selectSlot(index),
+      onFocusLost: () => this.clearAllInput(),
     });
-
-    // Listen once. onMouseMove accepts pointer lock OR a focused canvas fallback.
-    document.addEventListener('mousemove', this.onMouseMove.bind(this));
-    
-    // Keyboard events
-    document.addEventListener('keydown', this.onKeyDown.bind(this));
-    document.addEventListener('keyup', this.onKeyUp.bind(this));
-    document.addEventListener('mousedown', this.onMouseDown.bind(this));
-    document.addEventListener('mouseup', this.onMouseUp.bind(this));
-    document.addEventListener('wheel', this.onWheel.bind(this));
-    document.addEventListener('contextmenu', (e) => e.preventDefault());
   }
-  
-  /** Mouse move handler */
-  private onMouseMove(event: MouseEvent): void {
+
+  /** Canvas click: focus, init audio, hide the play hint, request pointer lock. */
+  private handleCanvasClick(): void {
     const canvas = this.renderer.domElement;
-    const locked = document.pointerLockElement === canvas;
-    // Embedded fallback: right-drag to look. This lets the player lift and re-drag
-    // at screen edges instead of getting stuck when pointer lock is unavailable.
-    if (!locked && (document.activeElement !== canvas || (event.buttons & 2) === 0)) return;
-    if (!locked) this.lookDragDistance += Math.abs(event.movementX) + Math.abs(event.movementY);
-    
+    canvas.focus();
+    initAudio();
+    document.getElementById('play-hint')?.classList.add('hidden');
+    // Embedded browsers may reject pointer lock; focused-canvas mouse look still works.
+    try {
+      const request = canvas.requestPointerLock();
+      if (request && typeof request.catch === 'function') request.catch(() => {});
+    } catch { /* fallback mouse look below */ }
+  }
+
+  /** Apply a raw mouse-look delta; sensitivity and pitch clamping live here. */
+  private applyLookDelta(dx: number, dy: number): void {
     const sensitivity = 0.002 * this.sensitivity;
-    this.yaw -= event.movementX * sensitivity;
-    this.pitch -= event.movementY * sensitivity;
-    
+    this.yaw -= dx * sensitivity;
+    this.pitch -= dy * sensitivity;
     // Clamp pitch
     this.pitch = Math.max(-Math.PI / 2, Math.min(Math.PI / 2, this.pitch));
-    
     // Update camera rotation
     this.updateCameraRotation();
   }
@@ -266,87 +215,12 @@ export class PlayerController {
     this.state.rotation.y = this.yaw;
   }
   
-  /** Key down handler */
-  private onKeyDown(event: KeyboardEvent): void {
-    if (event.target instanceof HTMLInputElement || event.target instanceof HTMLTextAreaElement) return;
-    
-    switch (event.code) {
-      case 'KeyW': this.input.forward = true; break;
-      case 'KeyS': this.input.backward = true; break;
-      case 'KeyA': this.input.left = true; break;
-      case 'KeyD': this.input.right = true; break;
-      case 'Space': this.input.jump = true; break;
-      case 'ShiftLeft': this.input.sprint = true; break;
-      case 'ControlLeft': this.input.sneak = true; break;
-      case 'KeyF': this.input.fly = true; break;
-      case 'KeyE': this.input.inventory = true; break;
-      case 'KeyQ': if (!event.repeat) this.input.drop = true; break;
-      
-      // Hotbar slots
-      case 'Digit1': this.input.hotbarSlots[0] = true; this.selectSlot(0); break;
-      case 'Digit2': this.input.hotbarSlots[1] = true; this.selectSlot(1); break;
-      case 'Digit3': this.input.hotbarSlots[2] = true; this.selectSlot(2); break;
-      case 'Digit4': this.input.hotbarSlots[3] = true; this.selectSlot(3); break;
-      case 'Digit5': this.input.hotbarSlots[4] = true; this.selectSlot(4); break;
-      case 'Digit6': this.input.hotbarSlots[5] = true; this.selectSlot(5); break;
-      case 'Digit7': this.input.hotbarSlots[6] = true; this.selectSlot(6); break;
-      case 'Digit8': this.input.hotbarSlots[7] = true; this.selectSlot(7); break;
-      case 'Digit9': this.input.hotbarSlots[8] = true; this.selectSlot(8); break;
-    }
-  }
-  
-  /** Key up handler */
-  private onKeyUp(event: KeyboardEvent): void {
-    switch (event.code) {
-      case 'KeyW': this.input.forward = false; break;
-      case 'KeyS': this.input.backward = false; break;
-      case 'KeyA': this.input.left = false; break;
-      case 'KeyD': this.input.right = false; break;
-      case 'Space': this.input.jump = false; break;
-      case 'ShiftLeft': this.input.sprint = false; break;
-      case 'ControlLeft': this.input.sneak = false; break;
-      case 'KeyF': this.input.fly = false; break;
-      case 'KeyE': this.input.inventory = false; break;
-      case 'KeyQ': this.input.drop = false; break;
-    }
-  }
-  
-  /** Mouse down handler */
-  private onMouseDown(event: MouseEvent): void {
-    if (event.button === 0) this.input.leftClick = true;
-    else if (event.button === 1) this.input.middleClick = true;
-    else if (event.button === 2) {
-      // Queue on release: a frame during right-drag must never place a block.
-      this.input.rightClick = false;
-      this.lookDragDistance = 0;
-    }
-  }
-  
-  /** Mouse up handler */
-  private onMouseUp(event: MouseEvent): void {
-    if (event.button === 0) this.input.leftClick = false;
-    else if (event.button === 1) this.input.middleClick = false;
-    // A short press/release is a one-shot action consumed by handleInteraction.
-    // Holding still also works, but any meaningful drag is mouse-look only.
-    if (event.button === 2) {
-      this.input.rightClick = this.lookDragDistance <= 5;
-      this.lookDragDistance = 0;
-    }
-  }
-  
-  /** Wheel handler */
-  private onWheel(event: WheelEvent): void {
-    event.preventDefault();
-    if (event.deltaY > 0) this.input.scrollDown = true;
-    else if (event.deltaY < 0) this.input.scrollUp = true;
-  }
-  
   /** Clear one-shot actions when entering or leaving a modal UI. */
   clearTransientInput(): void {
     this.input.leftClick = false;
     this.input.rightClick = false;
     this.input.middleClick = false;
-    this.lookDragDistance = 0;
+    this.inputSource?.resetTransient();
     this.breakingBlock = null;
     this.breakProgress = 0;
   }
@@ -873,6 +747,7 @@ export class PlayerController {
     const knockback = { x: (direction.x / horizontal) * 5.5, y: 0, z: (direction.z / horizontal) * 5.5 };
     const type = entity.type;
     const result = damageMob(this.world, entity, damage, knockback);
+    this.wearHeldTool(1);
     this.hungerExhaustion += 0.1;
     this.onAttack?.(damage, result.killed, type);
     if (result.killed) {
@@ -982,6 +857,7 @@ export class PlayerController {
         const toolStats = this.getToolStats(tool);
         const drops = this.world.breakBlock(x, y, z, toolStats.type, toolStats.level);
         playSfx('break', block);
+        if (def.hardness > 0) this.wearHeldTool(1);
         this.onBlockBreak?.(x, y, z, drops);
         
         // Dropped items remain in the world until the player walks close enough.
@@ -999,13 +875,33 @@ export class PlayerController {
     }
   }
   
-  private getToolStats(tool: ItemStack | null): { type?: 'pickaxe' | 'axe' | 'shovel' | 'hoe' | 'sword'; level: number } {
+  private getToolStats(tool: ItemStack | null): { type?: ToolClass; level: number } {
     if (!tool) return { level: 0 };
-    const id = Number(tool.type);
-    if (id < ItemType.WOODEN_PICKAXE || id > ItemType.NETHERITE_SWORD) return { level: 0 };
-    const group = Math.floor((id - ItemType.WOODEN_PICKAXE) / 5);
-    const types = ['pickaxe', 'axe', 'shovel', 'hoe', 'sword'] as const;
-    return { type: types[group], level: ((id - ItemType.WOODEN_PICKAXE) % 5) + 1 };
+    return registryToolStats(Number(tool.type));
+  }
+
+  /**
+   * Wear the held tool/weapon by the given amount of points (survival modes
+   * only). Unbreaking is read from the stack's enchantment NBT and the break
+   * event notifies the game for chat + inventory feedback.
+   */
+  private wearHeldTool(amount: number): void {
+    if (this.state.gamemode === GameMode.CREATIVE || this.state.gamemode === GameMode.SPECTATOR) return;
+    const slotIndex = this.state.selectedSlot;
+    const item = this.state.inventory.slots[slotIndex];
+    if (!item) return;
+    const enchants = Array.isArray(item.nbt?.enchants) ? (item.nbt!.enchants as Array<Record<string, unknown>>) : [];
+    const unbreaking = enchants.find(e => (e?.enchantment as Record<string, unknown> | undefined)?.id === 'unbreaking')?.level;
+    const result = applyItemWear(item, amount, typeof unbreaking === 'number' ? unbreaking : 0);
+    if (result.broke) {
+      this.state.inventory.slots[slotIndex] = null;
+      playSfx('break');
+      this.onInventoryChange?.();
+      this.onToolBroke?.(getItemDisplayName(Number(item.type)));
+    } else if (result.stack !== item) {
+      this.state.inventory.slots[slotIndex] = result.stack;
+      this.onInventoryChange?.();
+    }
   }
 
   /** Calculate block break speed */
@@ -1140,7 +1036,7 @@ export class PlayerController {
     this.world.spawnEntity({
       type: EntityType.ITEM,
       position: { ...position },
-      velocity: velocity ?? { x: Math.cos(angle) * 1.1, y: 1.7, z: Math.sin(angle) * 1.1 },
+      velocity: velocity ?? { x: Math.cos(angle) * 0.35, y: 0.5, z: Math.sin(angle) * 0.35 },
       rotation: { x: 0, y: angle, z: 0 },
       health: 1,
       maxHealth: 1,
@@ -1341,6 +1237,11 @@ export class PlayerController {
   setOnAttack(callback: (damage: number, killed: boolean, type: number) => void): void {
     this.onAttack = callback;
   }
+
+  /** Set callback for a held tool breaking (chat feedback). */
+  setOnToolBroke(callback: (itemName: string) => void): void {
+    this.onToolBroke = callback;
+  }
   
   /** Set game mode */
   setGameMode(mode: GameMode): void {
@@ -1365,11 +1266,7 @@ export class PlayerController {
   
   /** Dispose */
   dispose(): void {
-    document.removeEventListener('mousemove', this.onMouseMove.bind(this));
-    document.removeEventListener('keydown', this.onKeyDown.bind(this));
-    document.removeEventListener('keyup', this.onKeyUp.bind(this));
-    document.removeEventListener('mousedown', this.onMouseDown.bind(this));
-    document.removeEventListener('mouseup', this.onMouseUp.bind(this));
-    document.removeEventListener('wheel', this.onWheel.bind(this));
+    this.inputSource?.dispose();
+    this.inputSource = null;
   }
 }

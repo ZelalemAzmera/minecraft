@@ -777,6 +777,23 @@ export class WorldManager implements World {
       this.removeEntity(entity.id);
       return;
     }
+    // Magnetism: pickup-eligible dropped items drift toward the player so
+    // close-range mining actually collects. Without this the spawn toss
+    // throws items ~5 blocks away — far outside the 1.65 pickup radius —
+    // and broken blocks silently vanish from the inventory loop.
+    if (entity.type === EntityType.ITEM && entity.age >= 8) {
+      const dx = this.playerPosition.x - entity.position.x;
+      const dy = (this.playerPosition.y + 0.6) - entity.position.y;
+      const dz = this.playerPosition.z - entity.position.z;
+      const distSq = dx * dx + dy * dy + dz * dz;
+      if (distSq < 12.25 && distSq > 0.0001) { // 3.5 blocks
+        const dist = Math.sqrt(distSq);
+        const pull = 12 * deltaTime;
+        entity.velocity.x += (dx / dist) * pull;
+        entity.velocity.y += (dy / dist) * pull;
+        entity.velocity.z += (dz / dist) * pull;
+      }
+    }
     // Apply gravity
     if (!entity.onGround) {
       entity.velocity.y -= 9.81 * deltaTime * 0.08; // Minecraft gravity

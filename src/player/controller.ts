@@ -1001,10 +1001,14 @@ export class PlayerController {
       }
     }
     
-    // Find empty slot
+    // Find empty slot. Decrement the source stack by what actually moved so
+    // callers (collectDroppedItems) see the remainder hit zero and remove the
+    // dropped entity — otherwise the item is picked up again next tick (+1 dupe).
     for (let i = 0; i < this.state.inventory.size; i++) {
       if (!this.state.inventory.slots[i]) {
-        this.state.inventory.slots[i] = { ...item };
+        const moved = Math.min(64, item.count);
+        this.state.inventory.slots[i] = { ...item, count: moved };
+        item.count -= moved;
         this.onInventoryChange?.();
         return true;
       }

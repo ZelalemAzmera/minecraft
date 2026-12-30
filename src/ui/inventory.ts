@@ -1350,7 +1350,12 @@ export class InventoryUI {
     
     for (let i = 0; i < this.inventory.size; i++) {
       if (!this.inventory.slots[i]) {
-        this.inventory.slots[i] = { ...item };
+        // Decrement the source by what moved (mirrors the stacking branch) so
+        // callers can rely on the remainder — same dupe bug class as the
+        // controller's collectDroppedItems path.
+        const moved = Math.min(64, item.count);
+        this.inventory.slots[i] = { ...item, count: moved };
+        item.count -= moved;
         return true;
       }
     }

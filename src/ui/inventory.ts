@@ -2,6 +2,7 @@ import { ItemStack, BlockType, ItemType, Inventory, CraftingRecipe } from '../ty
 import { getBlockDefinition, BLOCK_DEFINITIONS } from '../world/blocks';
 import { addItem, canAddItems, matchesRecipe as matchesCraftingRecipe } from '../crafting/engine';
 import { getItemIcon } from './itemIcons';
+import { getDurabilityFraction } from '../items/durability';
 
 /** Simplified crafting recipe format using arrays */
 export interface SimpleRecipe {
@@ -1042,6 +1043,11 @@ export class InventoryUI {
     `;
     slot.appendChild(count);
     
+    const dur = document.createElement('div');
+    dur.className = 'slot-durability';
+    dur.style.cssText = 'position:absolute;bottom:0;left:0;height:2px;width:0;background:#3fbc3f;pointer-events:none;display:none;';
+    slot.appendChild(dur);
+    
     slot.addEventListener('click', (e) => this.onInventorySlotClick(index, e));
     slot.addEventListener('contextmenu', (e) => this.onInventorySlotRightClick(index, e));
     
@@ -1469,12 +1475,24 @@ export class InventoryUI {
       const icon = slot.querySelector('.slot-icon') as HTMLElement;
       const count = slot.querySelector('.slot-count') as HTMLElement;
       
+      const dur = slot.querySelector('.slot-durability') as HTMLElement | null;
       if (item) {
         icon.style.backgroundImage = getItemIcon(item.type);
         count.textContent = item.count > 1 ? item.count.toString() : '';
+        if (dur) {
+          const frac = getDurabilityFraction(item);
+          if (frac !== null) {
+            dur.style.display = 'block';
+            dur.style.width = (frac * 100) + '%';
+            dur.style.background = frac > 0.5 ? '#3fbc3f' : frac > 0.2 ? '#d6b03f' : '#d63f3f';
+          } else {
+            dur.style.display = 'none';
+          }
+        }
       } else {
         icon.style.backgroundImage = '';
         count.textContent = '';
+        if (dur) dur.style.display = 'none';
       }
     });
     

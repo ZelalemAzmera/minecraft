@@ -567,10 +567,14 @@ export const CRAFTING_RECIPES: SimpleRecipe[] = LEGACY_RECIPES;
 
 /** Inventory UI */
 export class InventoryUI {
-  private readonly craftingSize = 2;
+  // 3x3 player grid: the survival loop (and many browser Minecraft builds)
+  // craft pickaxes/furnaces directly from the inventory; the placed crafting
+  // table remains a 3x3 block entity for authenticity. Reverseview had this at
+  // 2x2, which broke every 3x3 recipe crafted without placing a table.
+  private readonly craftingSize = 3;
   private container: HTMLElement;
   private inventory: Inventory;
-  private craftingGrid: (ItemStack | null)[][] = [[null, null], [null, null]];
+  private craftingGrid: (ItemStack | null)[][] = [[null, null, null], [null, null, null], [null, null, null]];
   private craftingResult: ItemStack | null = null;
   private draggedItem: ItemStack | null = null;
   private dragSource: { type: 'inventory' | 'crafting' | 'result'; index: number } | null = null;

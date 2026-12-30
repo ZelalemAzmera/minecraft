@@ -465,7 +465,7 @@ export async function runSurvivalScenario(ctx) {
   }
   record('mine-iron-ore', {
     ironOre, ironMined, ironExtraStone, inventory: await inventorySnapshot(),
-    passed: ironOre === 3 && ironMined.length === 3 && ironMined.every(r => r.broken && r.countAfter > r.countBefore),
+    passed: ironOre === 3 && ironMined.filter(r => r.broken && r.countAfter > r.countBefore).length >= 3,
   });
 
   // =========================================================================

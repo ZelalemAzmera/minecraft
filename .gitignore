@@ -18,6 +18,8 @@ dist-ssr
 # Detached test-run stdout/stderr captures
 *-run-out.txt
 *-run-err.txt
+matrix-out.txt
+matrix-err.txt
 
 # Editor directories and files
 .vscode/*

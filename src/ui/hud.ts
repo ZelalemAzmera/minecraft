@@ -1,6 +1,7 @@
 import { PlayerState, GameMode, ItemStack, BlockType, ItemType } from '../types';
 import { getBlockDefinition, BLOCK_DEFINITIONS } from '../world/blocks';
 import { getItemIcon } from './itemIcons';
+import { getDurabilityFraction } from '../items/durability';
 import { UI_SPRITES } from './gameArt';
 
 /** Keep the classic 182-pixel Java HUD proportional across common viewport sizes. */
@@ -166,7 +167,15 @@ export function createHUD(): HTMLElement {
       line-height: 9px;
     `;
     slot.appendChild(count);
-    
+
+    // Durability bar (tools/weapons/armor): a thin fill along the slot bottom.
+    // Width tracks the remaining fraction; color goes green -> yellow -> red.
+    // Stays hidden for items that have no durability.
+    const dur = document.createElement('div');
+    dur.className = 'slot-durability';
+    dur.style.cssText = 'position:absolute;bottom:0;left:2px;height:2px;width:0;background:#3fbc3f;pointer-events:none;display:none;';
+    slot.appendChild(dur);
+
     hotbar.appendChild(slot);
   }
   
@@ -420,12 +429,24 @@ export function updateHUD(state: PlayerState, container: HTMLElement): void {
       const icon = slotEl.querySelector('.slot-icon') as HTMLElement;
       const count = slotEl.querySelector('.slot-count') as HTMLElement;
       
+      const dur = slotEl.querySelector('.slot-durability') as HTMLElement | null;
       if (item) {
         icon.style.backgroundImage = getItemIcon(item.type);
         count.textContent = item.count > 1 ? item.count.toString() : '';
+        if (dur) {
+          const frac = getDurabilityFraction(item);
+          if (frac !== null) {
+            dur.style.display = 'block';
+            dur.style.width = (frac * 16) + 'px';
+            dur.style.background = frac > 0.5 ? '#3fbc3f' : frac > 0.2 ? '#d6b03f' : '#d63f3f';
+          } else {
+            dur.style.display = 'none';
+          }
+        }
       } else {
         icon.style.backgroundImage = '';
         count.textContent = '';
+        if (dur) dur.style.display = 'none';
       }
     });
   }

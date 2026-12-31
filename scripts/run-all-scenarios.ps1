@@ -3,6 +3,9 @@
 # Usage:  powershell -NoProfile -ExecutionPolicy Bypass -File scripts/run-all-scenarios.ps1
 param([string[]]$Scenarios = @('survival','combat','save','nether','end'))
 
+# Accept a single comma-separated list too (powershell -File passes it as one string).
+if ($Scenarios.Count -eq 1 -and $Scenarios[0] -match ',') { $Scenarios = $Scenarios[0] -split ',' }
+
 $ErrorActionPreference = 'Continue'
 $root = Split-Path $PSScriptRoot -Parent
 Set-Location $root

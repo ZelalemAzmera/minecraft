@@ -3,7 +3,7 @@ import { getMaxDurability } from '../items/registry';
 
 /** localStorage key for the single-player save slot. */
 export const SAVE_STORAGE_KEY = 'minecraft-replica-world-v1';
-export const SAVE_VERSION = 1;
+export const SAVE_VERSION = 2;
 
 /** Player state persisted with the world. */
 export interface SavedPlayerState {
@@ -16,6 +16,18 @@ export interface SavedPlayerState {
   level: number;
   selectedSlot: number;
   inventory: (ItemStack | null)[];
+  /** Equipped armor [helmet, chestplate, leggings, boots] — Save v2. */
+  armor?: (ItemStack | null)[];
+  /** Game mode — Save v2. */
+  gamemode?: number;
+}
+
+/** A persisted per-block state entry (door open/facing, bed, ladder) — Save v2. */
+export interface SavedBlockState {
+  x: number;
+  y: number;
+  z: number;
+  state: Record<string, unknown>;
 }
 
 /** A block entity (chest / furnace / crafting table) with its inventory. */
@@ -41,6 +53,10 @@ export interface WorldSave {
   edits: Record<string, number[]>;
   blockEntities: SavedBlockEntity[];
   player: SavedPlayerState | null;
+  /** Bed spawn point — Save v2; null = world spawn. */
+  spawnPoint?: Vec3 | null;
+  /** Per-block state (doors, beds, ladders) — Save v2. */
+  blockStates?: SavedBlockState[];
 }
 
 const CHUNK_VOLUME = CHUNK_SIZE * CHUNK_SIZE * CHUNK_HEIGHT;
@@ -148,7 +164,12 @@ export function sanitizePlayerSave(raw: unknown): SavedPlayerState | null {
       inventory[i] = sanitizeItem(p.inventory[i]);
     }
   }
-  return { position, rotation, health, hunger, saturation, experience, level, selectedSlot, inventory };
+  const armor: (ItemStack | null)[] = [null, null, null, null];
+  if (Array.isArray(p.armor)) {
+    for (let i = 0; i < 4; i++) armor[i] = sanitizeItem(p.armor[i]);
+  }
+  const gamemode = Math.max(0, Math.min(3, Math.floor(finiteNumber(p.gamemode) ?? 0)));
+  return { position, rotation, health, hunger, saturation, experience, level, selectedSlot, inventory, armor, gamemode };
 }
 
 function sanitizeBlockEntities(raw: unknown): SavedBlockEntity[] {
@@ -181,13 +202,34 @@ function sanitizeBlockEntities(raw: unknown): SavedBlockEntity[] {
   return out;
 }
 
+/** Validate persisted per-block state entries (Save v2). */
+function sanitizeBlockStates(raw: unknown): SavedBlockState[] {
+  if (!Array.isArray(raw)) return [];
+  const out: SavedBlockState[] = [];
+  for (const entry of raw) {
+    if (!entry || typeof entry !== 'object') continue;
+    const e = entry as Record<string, unknown>;
+    const x = finiteNumber(e.x), y = finiteNumber(e.y), z = finiteNumber(e.z);
+    if (x === null || y === null || z === null) continue;
+    if (!Number.isInteger(x) || !Number.isInteger(y) || !Number.isInteger(z)) continue;
+    if (y < 0 || y >= CHUNK_HEIGHT) continue;
+    const state = (e.state && typeof e.state === 'object' && !Array.isArray(e.state))
+      ? e.state as Record<string, unknown>
+      : {};
+    out.push({ x: Math.floor(x), y: Math.floor(y), z: Math.floor(z), state });
+  }
+  return out;
+}
+
 /** Parse and validate a save file from storage. Returns null when missing/corrupt. */
 export function parseWorldSave(json: string | null | undefined): WorldSave | null {
   if (!json) return null;
   try {
     const raw = JSON.parse(json) as Record<string, unknown>;
     if (!raw || typeof raw !== 'object') return null;
-    if (raw.version !== SAVE_VERSION) return null;
+    // v2 is current; v1 saves are accepted and migrated (armor/gamemode/
+    // spawnPoint/blockStates default in the sanitizers below).
+    if (raw.version !== 1 && raw.version !== SAVE_VERSION) return null;
     const seed = finiteNumber(raw.seed);
     if (seed === null) return null;
     const rawTime = finiteNumber(raw.timeOfDay) ?? 0;
@@ -206,6 +248,8 @@ export function parseWorldSave(json: string | null | undefined): WorldSave | nul
       edits: sanitizeEdits(raw.edits),
       blockEntities: sanitizeBlockEntities(raw.blockEntities),
       player: sanitizePlayerSave(raw.player),
+      spawnPoint: sanitizeVec3(raw.spawnPoint) ?? null,
+      blockStates: sanitizeBlockStates(raw.blockStates),
     };
   } catch {
     return null;

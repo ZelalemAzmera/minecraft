@@ -204,6 +204,8 @@ export interface PlayerState {
   gamemode: GameMode;
   selectedSlot: number;
   inventory: Inventory;
+  /** Equipped armor [helmet, chestplate, leggings, boots]. */
+  armor: (ItemStack | null)[];
   isGrounded: boolean;
   isSprinting: boolean;
   isSneaking: boolean;

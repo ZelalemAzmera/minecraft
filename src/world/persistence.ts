@@ -1,4 +1,5 @@
 import { BlockType, CHUNK_HEIGHT, CHUNK_SIZE, ItemStack, Vec3 } from '../types';
+import { getMaxDurability } from '../items/registry';
 
 /** localStorage key for the single-player save slot. */
 export const SAVE_STORAGE_KEY = 'minecraft-replica-world-v1';
@@ -116,7 +117,12 @@ function sanitizeItem(raw: unknown): ItemStack | null {
     count: Math.max(1, Math.min(64, Math.floor(count))),
   };
   const damage = finiteNumber(item.damage);
-  if (damage !== null && damage >= 0) stack.damage = damage;
+  if (damage !== null && damage >= 0) {
+    const max = getMaxDurability(Math.floor(type));
+    // Clamp to one below max: an item at/over max should have broken already,
+    // so a corrupt or stale value must never resurrect a destroyed tool.
+    stack.damage = max !== undefined ? Math.min(Math.floor(damage), max - 1) : Math.floor(damage);
+  }
   if (item.nbt && typeof item.nbt === 'object' && !Array.isArray(item.nbt)) {
     stack.nbt = item.nbt as Record<string, unknown>;
   }

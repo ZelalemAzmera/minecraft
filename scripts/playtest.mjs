@@ -1,5 +1,6 @@
 import fs from 'node:fs';
 import path from 'node:path';
+import { testTmpPath } from './test-paths.mjs';
 import { runSurvivalScenario } from './survival-scenario.mjs';
 import { runCombatScenario } from './combat-food-scenario.mjs';
 import { runSaveScenario } from './save-scenario.mjs';
@@ -15,7 +16,7 @@ const CDP_HTTP = `http://localhost:${process.env.CDP_PORT || 9222}`;
 const GAME_URL = process.env.GAME_URL || (process.env.SCENARIO === 'survival'
   ? 'http://localhost:3011/?seed=4459656&fresh=1'
   : 'http://localhost:3011/?seed=4459656&loadout=test&fresh=1');
-const OUT = process.env.PLAYTEST_OUT || 'C:/Users/zelal/AppData/Local/Temp/opencode/minecraft-playtest';
+const OUT = process.env.PLAYTEST_OUT || testTmpPath('minecraft-playtest');
 fs.mkdirSync(OUT, { recursive: true });
 const sleep = ms => new Promise(r => setTimeout(r, ms));
 

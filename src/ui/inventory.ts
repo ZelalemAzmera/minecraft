@@ -2,6 +2,7 @@ import { ItemStack, BlockType, ItemType, Inventory, CraftingRecipe } from '../ty
 import { getBlockDefinition, BLOCK_DEFINITIONS } from '../world/blocks';
 import { addItem, canAddItems, matchesRecipe as matchesCraftingRecipe } from '../crafting/engine';
 import { getItemIcon } from './itemIcons';
+import { getDurabilityFraction } from '../items/durability';
 
 /** Simplified crafting recipe format using arrays */
 export interface SimpleRecipe {
@@ -567,10 +568,14 @@ export const CRAFTING_RECIPES: SimpleRecipe[] = LEGACY_RECIPES;
 
 /** Inventory UI */
 export class InventoryUI {
-  private readonly craftingSize = 2;
+  // 3x3 player grid: the survival loop (and many browser Minecraft builds)
+  // craft pickaxes/furnaces directly from the inventory; the placed crafting
+  // table remains a 3x3 block entity for authenticity. Reverseview had this at
+  // 2x2, which broke every 3x3 recipe crafted without placing a table.
+  private readonly craftingSize = 3;
   private container: HTMLElement;
   private inventory: Inventory;
-  private craftingGrid: (ItemStack | null)[][] = [[null, null], [null, null]];
+  private craftingGrid: (ItemStack | null)[][] = [[null, null, null], [null, null, null], [null, null, null]];
   private craftingResult: ItemStack | null = null;
   private draggedItem: ItemStack | null = null;
   private dragSource: { type: 'inventory' | 'crafting' | 'result'; index: number } | null = null;
@@ -1038,6 +1043,11 @@ export class InventoryUI {
     `;
     slot.appendChild(count);
     
+    const dur = document.createElement('div');
+    dur.className = 'slot-durability';
+    dur.style.cssText = 'position:absolute;bottom:0;left:0;height:2px;width:0;background:#3fbc3f;pointer-events:none;display:none;';
+    slot.appendChild(dur);
+    
     slot.addEventListener('click', (e) => this.onInventorySlotClick(index, e));
     slot.addEventListener('contextmenu', (e) => this.onInventorySlotRightClick(index, e));
     
@@ -1350,7 +1360,12 @@ export class InventoryUI {
     
     for (let i = 0; i < this.inventory.size; i++) {
       if (!this.inventory.slots[i]) {
-        this.inventory.slots[i] = { ...item };
+        // Decrement the source by what moved (mirrors the stacking branch) so
+        // callers can rely on the remainder — same dupe bug class as the
+        // controller's collectDroppedItems path.
+        const moved = Math.min(64, item.count);
+        this.inventory.slots[i] = { ...item, count: moved };
+        item.count -= moved;
         return true;
       }
     }
@@ -1460,12 +1475,24 @@ export class InventoryUI {
       const icon = slot.querySelector('.slot-icon') as HTMLElement;
       const count = slot.querySelector('.slot-count') as HTMLElement;
       
+      const dur = slot.querySelector('.slot-durability') as HTMLElement | null;
       if (item) {
         icon.style.backgroundImage = getItemIcon(item.type);
         count.textContent = item.count > 1 ? item.count.toString() : '';
+        if (dur) {
+          const frac = getDurabilityFraction(item);
+          if (frac !== null) {
+            dur.style.display = 'block';
+            dur.style.width = (frac * 100) + '%';
+            dur.style.background = frac > 0.5 ? '#3fbc3f' : frac > 0.2 ? '#d6b03f' : '#d63f3f';
+          } else {
+            dur.style.display = 'none';
+          }
+        }
       } else {
         icon.style.backgroundImage = '';
         count.textContent = '';
+        if (dur) dur.style.display = 'none';
       }
     });
     

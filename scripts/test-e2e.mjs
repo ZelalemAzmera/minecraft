@@ -2,6 +2,7 @@ import { spawn } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { TEST_TMP_ROOT } from './test-paths.mjs';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const owned = [];
@@ -11,11 +12,16 @@ const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
 // directory. Sharing one browser between concurrent runs corrupts both
 // sessions (page navigations, clicks and inventory state collide), so a
 // scenario never reuses a browser it did not launch itself.
-const CDP_PORTS = { survival: 9222, combat: 9223, save: 9224, nether: 9225, end: 9226 };
+// Reserved future scenarios: loop 9228, menu 9229, mobile 9230.
+const CDP_PORTS = { survival: 9222, combat: 9223, save: 9224, nether: 9225, end: 9226, loop: 9228, menu: 9229, mobile: 9230 };
 const scenario = process.env.SCENARIO || 'e2e';
 const cdpPort = Number(process.env.CDP_PORT || CDP_PORTS[scenario] || 9227);
 process.env.CDP_PORT = String(cdpPort);
-const userDataDir = `C:/Users/zelal/AppData/Local/Temp/opencode/chrome-minecraft-e2e-${scenario}-${cdpPort}`;
+// Scratch dirs live on the repo drive by default (C: is chronically tight);
+// TEST_TMP_ROOT overrides the location.
+const userDataDir = path.join(TEST_TMP_ROOT, `chrome-minecraft-e2e-${scenario}-${cdpPort}`);
+// CI and unusual setups can point elsewhere via CHROME_PATH.
+const chromePath = process.env.CHROME_PATH || 'C:/Program Files/Google/Chrome/Application/chrome.exe';
 
 async function available(url) {
   try { return (await fetch(url, { signal: AbortSignal.timeout(1500) })).ok; }
@@ -48,9 +54,12 @@ try {
   if (await available(`http://localhost:${cdpPort}/json/list`)) {
     throw new Error(`CDP port ${cdpPort} is already in use by another playtest browser. Wait for it to finish or set CDP_PORT.`);
   }
+  fs.mkdirSync(userDataDir, { recursive: true });
   fs.rmSync(userDataDir, { recursive: true, force: true });
-  const chrome = 'C:/Program Files/Google/Chrome/Application/chrome.exe';
-  const child = spawn(chrome, [
+  if (!fs.existsSync(chromePath)) {
+    throw new Error(`Chrome not found at ${chromePath}. Set CHROME_PATH to your Chrome executable.`);
+  }
+  const child = spawn(chromePath, [
     '--headless=new', '--use-angle=swiftshader', '--enable-unsafe-swiftshader',
     `--remote-debugging-port=${cdpPort}`,
     `--user-data-dir=${userDataDir}`,

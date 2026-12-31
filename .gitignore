@@ -12,6 +12,15 @@ dist
 dist-ssr
 *.local
 
+# Playtest scratch (Chrome profiles, screenshots, reports) — keep off C:
+.test-tmp
+
+# Detached test-run stdout/stderr captures
+*-run-out.txt
+*-run-err.txt
+matrix-out.txt
+matrix-err.txt
+
 # Editor directories and files
 .vscode/*
 !.vscode/extensions.json

@@ -904,7 +904,7 @@ private blockEntityOpen: boolean = false;
   private openInventory(): void {
     this.player.clearTransientInput();
     this.inventoryOpen = true;
-    this.inventoryUI = new InventoryUI(this.player.getState().inventory);
+    this.inventoryUI = new InventoryUI(this.player.getState().inventory, this.player.getState().armor);
     this.inventoryUI.setOnClose(() => {
       this.inventoryOpen = false;
       this.inventoryUI = null;

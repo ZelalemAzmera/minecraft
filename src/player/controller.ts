@@ -16,6 +16,7 @@ import { InputState, DEFAULT_INPUT, createInputState } from '../input/inputState
 import { KeyboardMouseInputSource } from '../input/keyboardMouseSource';
 import { getToolStats as registryToolStats, getItemDisplayName, ToolClass } from '../items/registry';
 import { applyItemWear } from '../items/durability';
+import { equippedArmorPoints, mitigateIncomingDamage } from './armor';
 
 // Physics constants
 const WALK_SPEED = 4.317; // blocks per second
@@ -112,6 +113,7 @@ export class PlayerController {
         slots: new Array(36).fill(null),
         size: 36,
       },
+      armor: [null, null, null, null],
       isGrounded: false,
       isSprinting: false,
       isSneaking: false,
@@ -1079,10 +1081,34 @@ export class PlayerController {
     const environmental = source === 'starvation' || source === 'void';
     if (!environmental && this.hurtCooldown > 0) return;
     if (!environmental) this.hurtCooldown = 0.5;
-    this.state.health = Math.max(0, this.state.health - amount);
+    // Armor mitigates physical damage (4% per point, cap 80%); environmental
+    // damage (starvation/void) bypasses it.
+    const reduced = mitigateIncomingDamage(amount, equippedArmorPoints(this.state.armor), environmental);
+    this.state.health = Math.max(0, this.state.health - reduced);
+    if (!environmental && amount > 0) this.wearArmor();
     playSfx('hurt');
     this.onHealthChange?.(this.state.health);
     if (this.state.health <= 0) this.die();
+  }
+
+  /** Wear each equipped armor piece by 1 (Unbreaking applies); broken pieces unequip. */
+  private wearArmor(): void {
+    let changed = false;
+    for (let i = 0; i < this.state.armor.length; i++) {
+      const piece = this.state.armor[i];
+      if (!piece || piece.count <= 0) continue;
+      const enchants = Array.isArray(piece.nbt?.enchants) ? (piece.nbt!.enchants as Array<Record<string, unknown>>) : [];
+      const unbreaking = enchants.find(e => (e?.enchantment as Record<string, unknown> | undefined)?.id === 'unbreaking')?.level;
+      const result = applyItemWear(piece, 1, typeof unbreaking === 'number' ? unbreaking : 0);
+      if (result.broke) {
+        this.state.armor[i] = null;
+        this.onToolBroke?.(getItemDisplayName(Number(piece.type)));
+      } else {
+        this.state.armor[i] = result.stack;
+      }
+      changed = true;
+    }
+    if (changed) this.onInventoryChange?.();
   }
 
   /** Respawn at the given world spawn (full health and hunger). */
@@ -1151,6 +1177,8 @@ export class PlayerController {
       level: this.state.level,
       selectedSlot: this.state.selectedSlot,
       inventory: this.state.inventory.slots.map(slot => slot ? { ...slot } : null),
+      armor: this.state.armor.map(slot => slot ? { ...slot } : null),
+      gamemode: this.state.gamemode,
     };
   }
 
@@ -1174,6 +1202,19 @@ export class PlayerController {
       slots[i] = item && item.count > 0 ? { ...item } : null;
     }
     this.state.inventory.slots = slots;
+    // Armor + gamemode (Save v2). v1 saves omit these -> keep the defaults.
+    const armor: (ItemStack | null)[] = [null, null, null, null];
+    if (Array.isArray(saved.armor)) {
+      for (let i = 0; i < 4; i++) {
+        const a = saved.armor[i];
+        armor[i] = a && a.count > 0 ? { ...a } : null;
+      }
+    }
+    this.state.armor = armor;
+    if (typeof saved.gamemode === 'number' && Number.isInteger(saved.gamemode) &&
+        saved.gamemode >= GameMode.SURVIVAL && saved.gamemode <= GameMode.SPECTATOR) {
+      this.state.gamemode = saved.gamemode;
+    }
     this.state.isGrounded = false;
     this.hurtCooldown = 0;
     this.regenTimer = 0;

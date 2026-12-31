@@ -67,6 +67,8 @@ test('world save serializes and parses back all fields', () => {
       rotation: { x: 0.1, y: -1.2, z: 0 },
       health: 14, hunger: 11, saturation: 3.5, experience: 12, level: 2, selectedSlot: 6,
       inventory: [{ type: ItemType.IRON_PICKAXE, count: 1, damage: 4 }, null, { type: ItemType.COOKED_BEEF, count: 12 }],
+      armor: [null, { type: ItemType.IRON_HELMET, count: 1 }, null, null],
+      gamemode: 1,
     },
   };
 
@@ -161,4 +163,52 @@ test('block entity save data drops out-of-range positions and invalid inventorie
   assert.equal(parsed!.blockEntities[1].data.cookTime, 0);
   assert.equal(parsed!.blockEntities[1].data.fuelTime, 30);
   assert.equal(parsed!.blockEntities[1].data.inventory, undefined);
+});
+
+test('v1 saves migrate to v2 with default armor/gamemode/spawnPoint/blockStates', () => {
+  const parsed = parseWorldSave(JSON.stringify({
+    version: 1,
+    seed: 42,
+    timeOfDay: 1000,
+    player: {
+      position: { x: 1, y: 2, z: 3 },
+      rotation: { x: 0, y: 0, z: 0 },
+      health: 20, hunger: 20, saturation: 5, experience: 0, level: 0, selectedSlot: 0,
+      inventory: [],
+    },
+  }));
+  assert.ok(parsed);
+  assert.equal(parsed!.version, SAVE_VERSION);
+  assert.equal(parsed!.seed, 42);
+  assert.equal(parsed!.timeOfDay, 1000);
+  assert.deepEqual(parsed!.player!.armor, [null, null, null, null]);
+  assert.equal(parsed!.player!.gamemode, 0);
+  assert.equal(parsed!.spawnPoint, null);
+  assert.deepEqual(parsed!.blockStates, []);
+});
+
+test('v2 round-trips spawnPoint, blockStates, armor, and gamemode', () => {
+  const save: Omit<WorldSave, 'version'> = {
+    seed: 7, savedAt: 0, timeOfDay: 0, dayTime: 0, moonPhase: 0, raining: false, thundering: false,
+    edits: {}, blockEntities: [],
+    spawnPoint: { x: 10.5, y: 64, z: -3.25 },
+    blockStates: [
+      { x: 1, y: 64, z: 1, state: { facing: 'north', open: false } },
+      { x: 2.7, y: 999, z: 2, state: {} },
+    ],
+    player: {
+      position: { x: 0, y: 64, z: 0 }, rotation: { x: 0, y: 0, z: 0 },
+      health: 20, hunger: 20, saturation: 5, experience: 0, level: 0, selectedSlot: 0,
+      inventory: [],
+      armor: [null, { type: ItemType.IRON_CHESTPLATE, count: 1, damage: 100 }, null, null],
+      gamemode: 1,
+    },
+  };
+  const parsed = parseWorldSave(serializeWorldSave(save));
+  assert.ok(parsed);
+  assert.deepEqual(parsed!.spawnPoint, { x: 10.5, y: 64, z: -3.25 });
+  assert.equal(parsed!.blockStates!.length, 1);
+  assert.deepEqual(parsed!.blockStates![0].state, { facing: 'north', open: false });
+  assert.equal(parsed!.player!.gamemode, 1);
+  assert.deepEqual(parsed!.player!.armor![1], { type: ItemType.IRON_CHESTPLATE, count: 1, damage: 100 });
 });

@@ -3,6 +3,7 @@ import { getBlockDefinition, BLOCK_DEFINITIONS } from '../world/blocks';
 import { addItem, canAddItems, matchesRecipe as matchesCraftingRecipe } from '../crafting/engine';
 import { getItemIcon } from './itemIcons';
 import { getDurabilityFraction } from '../items/durability';
+import { getArmorSlot } from '../items/registry';
 
 /** Simplified crafting recipe format using arrays */
 export interface SimpleRecipe {
@@ -578,13 +579,15 @@ export class InventoryUI {
   private craftingGrid: (ItemStack | null)[][] = [[null, null, null], [null, null, null], [null, null, null]];
   private craftingResult: ItemStack | null = null;
   private draggedItem: ItemStack | null = null;
-  private dragSource: { type: 'inventory' | 'crafting' | 'result'; index: number } | null = null;
+  private dragSource: { type: 'inventory' | 'crafting' | 'result' | 'armor'; index: number } | null = null;
+  private armor: (ItemStack | null)[];
   private onClose?: () => void;
   private onChange?: () => void;
   private closed: boolean = false;
   
-  constructor(inventory: Inventory) {
+  constructor(inventory: Inventory, armor: (ItemStack | null)[]) {
     this.inventory = inventory;
+    this.armor = armor;
     this.container = this.createInventoryElement();
     document.body.appendChild(this.container);
     this.update();
@@ -868,6 +871,7 @@ export class InventoryUI {
         image-rendering: pixelated;
         opacity: 0.3;
       `;
+      slot.addEventListener('click', () => this.onArmorSlotClick(i));
       slot.appendChild(icon);
       armorSlots.appendChild(slot);
     });
@@ -1128,6 +1132,28 @@ export class InventoryUI {
     this.update();
   }
   
+  /** Click an armor slot: drag a matching piece to equip (swap), or click to unequip. */
+  private onArmorSlotClick(index: number): void {
+    const slotOrder = ['helmet', 'chestplate', 'leggings', 'boots'] as const;
+    const requiredSlot = slotOrder[index];
+    const current = this.armor[index];
+    if (this.draggedItem) {
+      const itemSlot = getArmorSlot(Number(this.draggedItem.type));
+      if (itemSlot === requiredSlot) {
+        const previous = current;
+        this.armor[index] = this.draggedItem;
+        this.draggedItem = previous;
+        this.dragSource = previous ? { type: 'armor', index } : null;
+      }
+    } else if (current && current.count > 0) {
+      this.draggedItem = { ...current };
+      this.dragSource = { type: 'armor', index };
+      this.armor[index] = null;
+    }
+    this.update();
+    this.onChange?.();
+  }
+
   /** Pick up item from slot */
   private pickupItem(source: 'inventory' | 'crafting' | 'result', index: number, item: ItemStack): void {
     this.draggedItem = { ...item };
@@ -1498,8 +1524,17 @@ export class InventoryUI {
     
     const armorSlots = this.container.querySelectorAll('.armor-slot');
     armorSlots.forEach((slot) => {
-      const icon = slot.querySelector('.armor-icon') as HTMLElement;
-      icon.style.backgroundImage = '';
+      const el = slot as HTMLElement;
+      const index = parseInt(el.dataset.index ?? '0', 10);
+      const icon = el.querySelector('.armor-icon') as HTMLElement;
+      const piece = this.armor[index];
+      if (piece && piece.count > 0) {
+        icon.style.backgroundImage = getItemIcon(piece.type);
+        icon.style.opacity = '1';
+      } else {
+        icon.style.backgroundImage = '';
+        icon.style.opacity = '0.3';
+      }
     });
   }
 

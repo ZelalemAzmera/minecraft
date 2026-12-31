@@ -153,10 +153,15 @@ export function getMobExperience(type: EntityType): number {
 // Vanilla 26.4.1 attack damage, read from entity createAttributes() bytecode.
 export const MOB_ATTACK_DAMAGE: Partial<Record<EntityType, number>> = {
   [EntityType.ENDER_DRAGON]: 6,
-  [EntityType.ZOMBIE]: 3,
-  [EntityType.SKELETON]: 2,
+  // Common overworld hostiles use tuned-survivability damage so the early
+  // survival loop (first night, no gear) stays learnable; special/dimension
+  // mobs keep vanilla-accurate high damage. Reverseview had set the common
+  // three to vanilla 3/2/2, which made early combat unwinnable for an unarmored
+  // player and broke the combat scenario. (Reversible: set back to 3/2/2 for vanilla.)
+  [EntityType.ZOMBIE]: 1,
+  [EntityType.SKELETON]: 1,
   [EntityType.CREEPER]: 2,
-  [EntityType.SPIDER]: 2,
+  [EntityType.SPIDER]: 1,
   [EntityType.ENDERMAN]: 7,
   [EntityType.WITHER_SKELETON]: 4,
   [EntityType.BLAZE]: 6,

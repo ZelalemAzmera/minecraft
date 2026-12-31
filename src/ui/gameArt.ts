@@ -25,6 +25,10 @@ export const UI_SPRITES = {
   foodFull: localHudSprite('food_full') ?? icon('<path d="M1 2h2V1h4v1h1v2H7v2H5v2H3V6H2V4H1z" fill="#55402b"/><path d="M2 2h4v1h1v2H6v1H4V5H3V4H2z" fill="#d59a59"/><path d="M3 2h2v1H3z" fill="#f0ce8a"/>'),
   foodHalf: localHudSprite('food_half') ?? icon('<path d="M1 2h2V1h4v1h1v2H7v2H5v2H3V6H2V4H1z" fill="#55402b"/><path d="M2 2h3v1h1v2H5v1H4V5H3V4H2z" fill="#d59a59"/>'),
   foodEmpty: localHudSprite('food_empty') ?? icon('<path d="M1 2h2V1h4v1h1v2H7v2H5v2H3V6H2V4H1z" fill="#3d3933"/><path d="M2 2h4v1h1v2H6v1H4V5H3V4H2z" fill="#28231f"/>'),
+  // Armor chestplate icons (9x9 vest: wide shoulders, narrow body, neck notch).
+  armorFull: icon('<rect x="1" y="1" width="7" height="2" fill="#c9c9c9"/><rect x="2" y="3" width="5" height="4" fill="#c9c9c9"/><rect x="1" y="1" width="7" height="1" fill="#e6e6e6"/><rect x="2" y="6" width="5" height="1" fill="#8f8f8f"/><rect x="4" y="1" width="1" height="2" fill="#2a2620"/>'),
+  armorHalf: icon('<rect x="1" y="1" width="4" height="2" fill="#c9c9c9"/><rect x="5" y="1" width="3" height="2" fill="#3a352e"/><rect x="2" y="3" width="3" height="4" fill="#c9c9c9"/><rect x="5" y="3" width="2" height="4" fill="#3a352e"/><rect x="4" y="1" width="1" height="2" fill="#2a2620"/>'),
+  armorEmpty: icon('<rect x="1" y="1" width="7" height="2" fill="#3a352e"/><rect x="2" y="3" width="5" height="4" fill="#3a352e"/><rect x="4" y="1" width="1" height="2" fill="#211d18"/>'),
   experienceBackground: localHudSprite('experience_bar_background') ?? sprite('<rect x="0" y="0" width="182" height="5" fill="#171512"/><rect x="1" y="1" width="180" height="3" fill="#4a5144"/>'),
   experienceProgress: localHudSprite('experience_bar_progress') ?? sprite('<rect x="0" y="0" width="182" height="5" fill="#c6e760"/><rect x="0" y="0" width="182" height="2" fill="#e4f593"/>'),
 };

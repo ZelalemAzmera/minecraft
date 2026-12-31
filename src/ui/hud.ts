@@ -2,6 +2,7 @@ import { PlayerState, GameMode, ItemStack, BlockType, ItemType } from '../types'
 import { getBlockDefinition, BLOCK_DEFINITIONS } from '../world/blocks';
 import { getItemIcon } from './itemIcons';
 import { getDurabilityFraction } from '../items/durability';
+import { equippedArmorPoints } from '../player/armor';
 import { UI_SPRITES } from './gameArt';
 
 /** Keep the classic 182-pixel Java HUD proportional across common viewport sizes. */
@@ -326,7 +327,7 @@ export function createHUD(): HTMLElement {
     position: absolute;
     bottom: 80px;
     right: 20px;
-    display: flex;
+    display: none;
     gap: 2px;
     flex-direction: row-reverse;
   `;
@@ -510,11 +511,24 @@ export function updateHUD(state: PlayerState, container: HTMLElement): void {
     if (expBar) expBar.style.display = state.experience > 0 || state.level > 0 ? 'block' : 'none';
   }
   
-  // Update armor (placeholder)
+  // Update armor bar: 10 icons, 2 armor points each; hidden when unequipped.
   const armorBar = container.querySelector('#armor-bar') as HTMLElement;
   if (armorBar) {
-    // Would show armor durability
-    armorBar.style.display = 'none'; // Hide for now
+    const armorPoints = equippedArmorPoints(state.armor);
+    if (armorPoints <= 0) {
+      armorBar.style.display = 'none';
+    } else {
+      armorBar.style.display = 'flex';
+      const armorIcons = armorBar.querySelectorAll('.armor');
+      const fullIcons = Math.floor(armorPoints / 2);
+      const halfIcon = armorPoints % 2 === 1;
+      armorIcons.forEach((armorIcon, index) => {
+        const el = armorIcon as HTMLElement;
+        if (index < fullIcons) el.style.backgroundImage = UI_SPRITES.armorFull;
+        else if (index === fullIcons && halfIcon) el.style.backgroundImage = UI_SPRITES.armorHalf;
+        else el.style.backgroundImage = UI_SPRITES.armorEmpty;
+      });
+    }
   }
 }
 

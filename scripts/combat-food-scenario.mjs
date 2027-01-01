@@ -1,5 +1,5 @@
 ﻿/** Real-input combat + food scenario: kill a night mob with left clicks and eat cooked beef. */
-export async function runCombatScenario({ report, cdp, evaluate, screenshot, tapKey, click, mouse, sleep, waitReady, lookAt, GAME_URL }) {
+export async function runCombatScenario({ report, cdp, evaluate, screenshot, sendKey, tapKey, click, mouse, sleep, waitReady, lookAt, GAME_URL }) {
   const waitUntil = async (expression, predicate, timeout = 10000, interval = 120) => {
     const start = Date.now();
     let value;
@@ -13,6 +13,12 @@ export async function runCombatScenario({ report, cdp, evaluate, screenshot, tap
   const record = (name, data) => {
     report.steps.push({ name, data: { ...data, passed: data.passed === true } });
     return data.passed === true;
+  };
+  const holdKey = async (code, key, vk, ms) => {
+    await sendKey(code, key, vk, true);
+    await sleep(ms);
+    await sendKey(code, key, vk, false);
+    await sleep(200);
   };
 
   // =========================================================================
@@ -77,12 +83,38 @@ export async function runCombatScenario({ report, cdp, evaluate, screenshot, tap
       before: { health: aimed.health, playerHealth: live.playerHealth }, after });
     if (!after) killed = { id: mob.id, type: mob.type, lastHealth: aimed.health };
   }
+  const dropTypesFor = { 1: [329], 2: [335], 3: [215], 4: [213], 5: [218] };
+  const expectedDrops = killed ? (dropTypesFor[killed.type] ?? []) : [];
+  // Mob drops spawn as world item entities at the death position and the pickup
+  // radius is only 1.65m, so a mob killed at melee range can leave its drop just
+  // out of reach. Walk to the drop and wait for the pickup; the fixed-timestep
+  // sim runs slower than wall time under the software renderer, so budget generously.
+  if (killed && expectedDrops.length > 0) {
+    const wanted = JSON.stringify(expectedDrops);
+    const pickupDeadline = Date.now() + 45000;
+    while (Date.now() < pickupDeadline) {
+      const pickup = await evaluate(`(() => {
+        const g = game, p = g.player.getState().position;
+        const got = g.player.getState().inventory.slots.some(s => s && (${wanted}).includes(s.type));
+        const drops = g.world.getEntities().filter(e => e.type === 100)
+          .map(e => ({ x: e.position.x, y: e.position.y, z: e.position.z, itemType: Number(e.data.itemType ?? -1) }));
+        const target = drops.find(d => (${wanted}).includes(d.itemType)) ?? drops[0] ?? null;
+        const dist = target ? Math.hypot(target.x - p.x, target.y - (p.y + 0.6), target.z - p.z) : Infinity;
+        return { got, target, dist };
+      })()`);
+      if (pickup.got || !pickup.target) break;
+      if (pickup.dist > 1.2) {
+        await lookAt({ x: pickup.target.x, y: pickup.target.y, z: pickup.target.z });
+        await holdKey('KeyW', 'w', 87, 650);
+      } else {
+        await sleep(400); // within pickup range; let the sim's collect tick run
+      }
+    }
+  }
   const finalState = await evaluate(nearestExpr);
   const afterInv = await evaluate(`game.player.getState().inventory.slots.map((s,i)=>s?{slot:i,type:s.type,count:s.count}:null).filter(Boolean)`);
   const afterXp = await evaluate('game.player.getState().experience');
   const added = afterInv.map(s => ({ ...s, before: beforeInv.find(b => b.slot === s.slot)?.count ?? 0 })).filter(s => s.count > s.before);
-  const dropTypesFor = { 1: [329], 2: [335], 3: [215], 4: [213], 5: [218] };
-  const expectedDrops = killed ? (dropTypesFor[killed.type] ?? []) : [];
   const gotDrop = added.some(s => expectedDrops.includes(s.type));
   const mobGone = !!killed && await evaluate(`!game.world.getEntity(${killed.id})`);
   record('combat-kill-and-drop', {
@@ -108,7 +140,7 @@ export async function runCombatScenario({ report, cdp, evaluate, screenshot, tap
   await sleep(400);
   await tapKey('Digit8', '8', 56);
   await sleep(200);
-  const foodState = () => evaluate(`(() => { const p=game.player.getState(); return { hunger:p.hunger, saturation:p.saturation, selected:p.inventory.slots[p.selectedSlot]?.type ?? null, count:p.inventory.slots.filter(s=>s?.type===304).reduce((n,s)=>n+s.count,0), fullDrumsticks:[...document.querySelectorAll('#hunger-bar .drumstick')].filter(el=>el.style.opacity==='1'&&el.style.filter==='none').length }; })()`);
+  const foodState = () => evaluate(`(() => { const p=game.player.getState(); return { hunger:p.hunger, saturation:p.saturation, selected:p.inventory.slots[p.selectedSlot]?.type ?? null, count:p.inventory.slots.filter(s=>s?.type===304).reduce((n,s)=>n+s.count,0), fullDrumsticks:[...document.querySelectorAll('#hunger-bar .drumstick')].filter(el=>el.dataset.state==='full').length }; })()`);
   const foodBefore = await foodState();
   const eatOnce = async () => {
     await mouse('mousePressed', 640, 360, 'right', 1);

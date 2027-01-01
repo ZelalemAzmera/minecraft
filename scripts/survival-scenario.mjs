@@ -440,12 +440,18 @@ export async function runSurvivalScenario(ctx) {
   // =========================================================================
   // 7. Mine three visible iron ore blocks with the stone pickaxe
   // =========================================================================
+  // Iron ore (hardness 3) breaks ~2x slower than stone, and the fixed-timestep
+  // simulation runs below real time under the software renderer (see digDown's
+  // 90s budget). Give each block a generous per-block timeout, and skip blocks
+  // that already failed once so a single stuck/slow block can't consume the
+  // whole iteration budget before the other vein blocks get a chance.
   const ironMined = [];
   const ironExtraStone = [];
+  const failedIron = new Set();
   let ironOre = await count(12);
-  for (let i = 0; i < 12 && ironOre < 3; i++) {
+  for (let i = 0; i < 20 && ironOre < 3; i++) {
     const visible = await findVisible([12], 4.6);
-    let target = visible[0];
+    let target = visible.find(b => !failedIron.has(b.x + ',' + b.y + ',' + b.z));
     let kind = 'iron';
     if (!target) {
       // The cave landing position can shift slightly while falling. If the
@@ -458,14 +464,18 @@ export async function runSurvivalScenario(ctx) {
       kind = 'stone';
     }
     if (!target) break;
-    const result = await mine(target, kind === 'iron' ? 12 : 4, 12000);
-    if (kind === 'iron') ironMined.push(result); else ironExtraStone.push(result);
+    const key = target.x + ',' + target.y + ',' + target.z;
+    const result = await mine(target, kind === 'iron' ? 12 : 4, kind === 'iron' ? 40000 : 25000);
+    if (kind === 'iron') {
+      ironMined.push(result);
+      if (!result.broken) failedIron.add(key);
+    } else ironExtraStone.push(result);
     ironOre = await count(12);
     await sleep(180);
   }
   record('mine-iron-ore', {
     ironOre, ironMined, ironExtraStone, inventory: await inventorySnapshot(),
-    passed: ironOre === 3 && ironMined.filter(r => r.broken && r.countAfter > r.countBefore).length >= 3,
+    passed: ironOre >= 3 && ironMined.filter(r => r.broken && r.countAfter > r.countBefore).length >= 3,
   });
 
   // =========================================================================

@@ -261,11 +261,13 @@ export async function runSurvivalScenario(ctx) {
         const x=Math.floor(p.x)+dx,z=Math.floor(p.z)+dz;
         if(g.world.getBlock(x,y,z)!==6)continue;
         const key=x+','+z;
-        if(!trees.has(key))trees.set(key,{x,z,baseY:y,topY:y,logs:0,distance:Math.hypot(x-p.x,z-p.z)});
-        const tree=trees.get(key);tree.logs++;tree.baseY=Math.min(tree.baseY,y);tree.topY=Math.max(tree.topY,y);
+        if(!trees.has(key))trees.set(key,{x,z,baseY:y,topY:y,logs:0,logYs:[],distance:Math.hypot(x-p.x,z-p.z)});
+        const tree=trees.get(key);tree.logs++;tree.logYs.push(y);tree.baseY=Math.min(tree.baseY,y);tree.topY=Math.max(tree.topY,y);
       }
     }
-    return [...trees.values()].filter(t=>t.logs>=4).sort((a,b)=>a.distance-b.distance)[0]??null;
+    const best=[...trees.values()].filter(t=>t.logs>=4).sort((a,b)=>a.distance-b.distance)[0]??null;
+    if(best)best.logYs.sort((a,b)=>a-b);
+    return best;
   })()`);
 
   // Coarse approach with jumping, then fine-align beside the trunk.
@@ -312,9 +314,15 @@ export async function runSurvivalScenario(ctx) {
   const treeDistance = tree ? Math.hypot(tree.x + 0.5 - atTree.x, tree.z + 0.5 - atTree.z) : Infinity;
   record('reach-tree', { tree, approachSteps, approachLog, atTree, treeDistance, passed: !!tree && treeDistance <= 2.6 });
 
+  // Gather 4 logs from the tree's ACTUAL log positions: tree generation can
+  // leave gaps (baseY..baseY+3 are not guaranteed contiguous), so mining a
+  // fixed window once hit air and yielded only 3 logs. Walk the sorted log
+  // list instead and stop after 4 broken logs.
   const woodResults = [];
-  for (let i = 0; i < 4 && tree; i++) {
-    const target = { x: tree.x, y: tree.baseY + i, z: tree.z };
+  let brokenLogs = 0;
+  for (const y of tree?.logYs ?? []) {
+    if (brokenLogs >= 4) break;
+    const target = { x: tree.x, y, z: tree.z };
     // Under the software renderer the first few seconds can run well below
     // real-time, so a 2s-hardness log may need a longer real-time hold. Retry
     // the same log once if the first hold times out.
@@ -323,9 +331,10 @@ export async function runSurvivalScenario(ctx) {
       result = { ...(await mine(target, 6, 30000)), retried: true };
     }
     woodResults.push(result);
+    if (result.broken) brokenLogs++;
   }
   const logs = await count(6);
-  record('gather-four-logs', { logs, results: woodResults, passed: logs >= 4 && woodResults.length === 4 && woodResults.every(r => r.broken && r.countAfter > r.countBefore) });
+  record('gather-four-logs', { logs, results: woodResults, passed: logs >= 4 && brokenLogs >= 4 });
   report.screenshots.push(await screenshot('survival-01-wood'));
 
   // =========================================================================

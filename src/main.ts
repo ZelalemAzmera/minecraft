@@ -316,6 +316,10 @@ private blockEntityOpen: boolean = false;
         this.trySleep(x, y, z);
         return;
       }
+      if (type === BlockType.OAK_DOOR) {
+        this.toggleDoor(x, y, z);
+        return;
+      }
       this.openBlockEntityUI(type, x, y, z);
     });
 
@@ -1051,6 +1055,15 @@ private blockEntityOpen: boolean = false;
     });
   }
 
+  /** Toggle a door's open/closed state (slice 1.5). Open doors are passable
+   *  and render as a thin panel; the state persists through saves. */
+  private toggleDoor(x: number, y: number, z: number): void {
+    const state = this.world.getBlockState(x, y, z) ?? { facing: 0 };
+    state.open = !(state.open === true);
+    this.world.setBlockState(x, y, z, state);
+    playSfx('place');
+  }
+
   /** Sleep in a bed: night only, no monsters nearby; sets the spawn point to
    *  the tile the player stood on and skips the world to morning. */
   private trySleep(x: number, y: number, z: number): void {
@@ -1099,6 +1112,7 @@ private blockEntityOpen: boolean = false;
         blockEntities: this.world.serializeBlockEntities(),
         player: this.player.serializeState(),
         spawnPoint: this.playerSpawnPoint,
+        blockStates: this.world.serializeBlockStates(),
       });
       localStorage.setItem(SAVE_STORAGE_KEY, json);
       return true;

@@ -13,7 +13,7 @@ const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
 // sessions (page navigations, clicks and inventory state collide), so a
 // scenario never reuses a browser it did not launch itself.
 // Reserved future scenarios: loop 9228, menu 9229, mobile 9230.
-const CDP_PORTS = { survival: 9222, combat: 9223, save: 9224, nether: 9225, end: 9226, loop: 9228, menu: 9229, mobile: 9230, bed: 9231 };
+const CDP_PORTS = { survival: 9222, combat: 9223, save: 9224, nether: 9225, end: 9226, loop: 9228, menu: 9229, mobile: 9230, bed: 9231, doorladder: 9232 };
 const scenario = process.env.SCENARIO || 'e2e';
 const cdpPort = Number(process.env.CDP_PORT || CDP_PORTS[scenario] || 9227);
 process.env.CDP_PORT = String(cdpPort);

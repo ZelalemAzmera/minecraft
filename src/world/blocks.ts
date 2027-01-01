@@ -108,6 +108,10 @@ export const TEXTURES = {
   BED_TOP: 91,
   BED_SIDE: 92,
   BED_BOTTOM: 93,
+  // Slice 1.5: door + ladder
+  OAK_DOOR_SIDE: 94,
+  OAK_DOOR_TOP: 95,
+  LADDER: 96,
   // Missing texture
   MISSING: 255,
 } as const;
@@ -1413,6 +1417,50 @@ export function canHarvestBlock(type: BlockType, toolType?: string, toolLevel: n
   if (toolType !== def.toolType) return false;
   return toolLevel >= requiredLevel;
 }
+
+// OAK DOOR (slice 1.5). Single-block door for the browser replica; right-click
+// toggles open/closed via blockStates. Closed doors are solid; open doors are
+// passable (see WorldManager.isSolidAt) and render as a thin panel.
+registerBlock({
+  id: BlockType.OAK_DOOR,
+  name: 'Oak Door',
+  transparent: false,
+  solid: true,
+  hardness: 3,
+  blastResistance: 3,
+  luminosity: 0,
+  textureTop: TEXTURES.OAK_DOOR_TOP,
+  textureBottom: TEXTURES.OAK_DOOR_TOP,
+  textureSide: TEXTURES.OAK_DOOR_SIDE,
+  isFlammable: true,
+  burnTime: 10,
+  stackSize: 16,
+  toolType: 'axe',
+  toolLevel: 0,
+  drops: [{ item: BlockType.OAK_DOOR, count: 1, chance: 1 }],
+});
+
+// LADDER (slice 1.5). Never solid (players pass through and climb); placed
+// against a wall with a facing stored in blockStates. Renders as a thin panel.
+registerBlock({
+  id: BlockType.LADDER,
+  name: 'Ladder',
+  transparent: true,
+  solid: false,
+  placeableNonSolid: true,
+  hardness: 0.4,
+  blastResistance: 0.4,
+  luminosity: 0,
+  textureTop: TEXTURES.LADDER,
+  textureBottom: TEXTURES.LADDER,
+  textureSide: TEXTURES.LADDER,
+  isFlammable: false,
+  burnTime: 0,
+  stackSize: 64,
+  toolType: 'axe',
+  toolLevel: 0,
+  drops: [{ item: BlockType.LADDER, count: 1, chance: 1 }],
+});
 
 // BED (slice 1.4: sleep + spawn point). Single-block bed for the browser
 // replica; right-clicking it at night sets the spawn point and skips to

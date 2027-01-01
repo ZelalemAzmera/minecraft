@@ -124,6 +124,8 @@ export interface BlockDefinition {
   stackSize: number;
   toolType?: 'pickaxe' | 'axe' | 'shovel' | 'hoe' | 'sword' | 'hand';
   toolLevel?: number; // 0=hand, 1=wood, 2=stone, 3=iron, 4=diamond, 5=netherite
+  /** Non-solid blocks that can still be placed by hand (slice 1.5: ladders attach to walls). */
+  placeableNonSolid?: boolean;
   drops?: { item: BlockType | ItemType; count: number; countMax?: number; chance: number; group?: number }[];
   onRightClick?: (world: World, x: number, y: number, z: number) => void;
   onUpdate?: (world: World, x: number, y: number, z: number) => void;

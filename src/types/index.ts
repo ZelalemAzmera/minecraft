@@ -101,6 +101,10 @@ export enum BlockType {
   LAVA = 97,
   NETHER_PORTAL = 98,
   GRAVEL = 99,
+  // Slice 1.4 additions. Block ids live above the ItemType range (100-549) so
+  // the shared ItemStack.type space stays unambiguous; chunk storage is a
+  // Uint16Array and the save sanitizers accept up to 0xffff.
+  BED = 550,
 }
 
 /** Block properties */
@@ -417,6 +421,8 @@ export enum ItemType {
   // Raw ore drops (smelt into ingots like vanilla)
   RAW_IRON = 548,
   RAW_GOLD = 549,
+  // Slice 1.4: sheep wool (bed crafting material; not placeable this slice)
+  WOOL = 551,
   // Note: QUARTZ, MILK_BUCKET, SUGAR, NETHERITE_SCRAP already defined above
 }
 

@@ -131,7 +131,7 @@ export function getMobDrops(type: EntityType): ItemStack[] {
     case EntityType.BLAZE: return [{ type: ItemType.BLAZE_ROD, count: 1 }];
     case EntityType.COW: return [{ type: ItemType.RAW_BEEF, count: 1 }, { type: ItemType.LEATHER, count: 1 }];
     case EntityType.PIG: return [{ type: ItemType.RAW_PORKCHOP, count: 1 }];
-    case EntityType.SHEEP: return [{ type: ItemType.RAW_MUTTON, count: 1 }];
+    case EntityType.SHEEP: return [{ type: ItemType.RAW_MUTTON, count: 1 }, { type: ItemType.WOOL, count: 1 }];
     case EntityType.CHICKEN: return [{ type: ItemType.RAW_CHICKEN, count: 1 }, { type: ItemType.FEATHER, count: 1 }];
     default: return [];
   }

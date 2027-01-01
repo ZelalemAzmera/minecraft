@@ -104,6 +104,10 @@ export const TEXTURES = {
   NETHER_PORTAL: 84,
   GRAVEL: 85,
   OBSIDIAN: 86,
+  // Slice 1.4: bed (atlas tiles 91-93; 87-90 are reserved special tiles)
+  BED_TOP: 91,
+  BED_SIDE: 92,
+  BED_BOTTOM: 93,
   // Missing texture
   MISSING: 255,
 } as const;
@@ -1409,6 +1413,28 @@ export function canHarvestBlock(type: BlockType, toolType?: string, toolLevel: n
   if (toolType !== def.toolType) return false;
   return toolLevel >= requiredLevel;
 }
+
+// BED (slice 1.4: sleep + spawn point). Single-block bed for the browser
+// replica; right-clicking it at night sets the spawn point and skips to
+// morning (see the sleep handling in main.ts).
+registerBlock({
+  id: BlockType.BED,
+  name: 'Bed',
+  transparent: false,
+  solid: true,
+  hardness: 0.2,
+  blastResistance: 1,
+  luminosity: 0,
+  textureTop: TEXTURES.BED_TOP,
+  textureBottom: TEXTURES.BED_BOTTOM,
+  textureSide: TEXTURES.BED_SIDE,
+  isFlammable: false,
+  burnTime: 0,
+  stackSize: 1,
+  toolType: 'axe',
+  toolLevel: 0,
+  drops: [{ item: BlockType.BED, count: 1, chance: 1 }],
+});
 
 // Every ordinary solid block has a useful self-drop unless its definition above
 // gives it a special result (stone, ores, leaves, and gravel do).

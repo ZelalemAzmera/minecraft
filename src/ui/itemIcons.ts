@@ -326,6 +326,9 @@ const ITEM_COLORS: Record<number, string> = {
   [ItemType.NETHER_STAR]: '#e8f0ff',
   [ItemType.OBSIDIAN]: '#1a0a2a',
   [ItemType.WOOD_SLAB]: '#b08a5a',
+  // Slice 1.4: bed (matches the renderer's red tile) and sheep wool.
+  [BlockType.BED]: '#a83232',
+  [ItemType.WOOL]: '#e8e8e8',
 };
 
 /** Neutral fallback for items without an assigned palette color. */

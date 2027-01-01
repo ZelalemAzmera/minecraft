@@ -10,7 +10,8 @@ import { createBlockEntityUI, BlockEntityUI } from './ui/blockEntityUI';
 import { TradingUI } from './ui/tradingUI';
 import { EnchantingUI } from './ui/enchantingUI';
 import { redstoneSim } from './redstone';
-import { updateMobs } from './mobs';
+import { updateMobs, isNight } from './mobs';
+import { HOSTILE_TYPES } from './entities/combat';
 import { PlayerState, GameMode, BlockType, Vec3, ItemStack, FaceDirection, ChunkPos, Entity } from './types';
 import { parseWorldSave, serializeWorldSave, SAVE_STORAGE_KEY, WorldSave } from './world/persistence';
 import { ParticleSystem } from './rendering/particles';
@@ -76,6 +77,8 @@ private blockEntityOpen: boolean = false;
   private lastUnlockPauseAt: number = 0;
   private deathScreenOpen: boolean = false;
   private spawnPosition: Vec3 = { x: 0, y: 80, z: 0 };
+  /** Bed spawn point (slice 1.4): set by sleeping, persisted in the save. */
+  private playerSpawnPoint: Vec3 | null = null;
 
   // Persistence
   private seed: number = 0;
@@ -257,6 +260,7 @@ private blockEntityOpen: boolean = false;
     if (save) {
       this.loadedSave = save;
       this.world.loadSave(save);
+      this.playerSpawnPoint = save.spawnPoint ?? null;
     } else {
       // Initial scenario configuration only; browser tests never mutate time at runtime.
       const timeParam = Number(params.get('time'));
@@ -308,6 +312,10 @@ private blockEntityOpen: boolean = false;
     });
     
     this.player.setOnBlockInteract((x, y, z, type) => {
+      if (type === BlockType.BED) {
+        this.trySleep(x, y, z);
+        return;
+      }
       this.openBlockEntityUI(type, x, y, z);
     });
 
@@ -1035,11 +1043,35 @@ private blockEntityOpen: boolean = false;
     this.exitPointerLockIntentionally();
     showDeathScreen(this.hudContainer, () => {
       this.deathScreenOpen = false;
-      this.player.respawn(this.spawnPosition);
+      // A bed spawn point (slice 1.4) takes priority over the world spawn.
+      this.player.respawn(this.playerSpawnPoint ?? this.spawnPosition);
       this.canvas.focus({ preventScroll: true });
       this.requestPointerLock();
       this.updateHUD();
     });
+  }
+
+  /** Sleep in a bed: night only, no monsters nearby; sets the spawn point to
+   *  the tile the player stood on and skips the world to morning. */
+  private trySleep(x: number, y: number, z: number): void {
+    void x; void y; void z; // The bed position itself is not part of the state.
+    const timeOfDay = this.world.getTimeOfDay();
+    if (!isNight(timeOfDay)) {
+      addChatMessage(this.hudContainer, 'You can only sleep at night.', 'system');
+      return;
+    }
+    const p = this.player.getState().position;
+    const monstersNearby = this.world.getEntities().some(e =>
+      HOSTILE_TYPES.has(e.type) &&
+      Math.hypot(e.position.x - p.x, e.position.y - p.y, e.position.z - p.z) <= 12);
+    if (monstersNearby) {
+      addChatMessage(this.hudContainer, 'You may not rest now, there are monsters nearby.', 'system');
+      return;
+    }
+    this.playerSpawnPoint = { x: Math.floor(p.x), y: Math.floor(p.y), z: Math.floor(p.z) };
+    this.world.setTimeOfDay(2200); // Morning (daytime starts at 2000).
+    addChatMessage(this.hudContainer, 'Sleep well - spawn point set!', 'system');
+    this.saveGame(); // Persist immediately so the spawn survives a refresh.
   }
   
   /** Toggle fullscreen */
@@ -1066,6 +1098,7 @@ private blockEntityOpen: boolean = false;
         edits: this.world.serializeEdits(),
         blockEntities: this.world.serializeBlockEntities(),
         player: this.player.serializeState(),
+        spawnPoint: this.playerSpawnPoint,
       });
       localStorage.setItem(SAVE_STORAGE_KEY, json);
       return true;

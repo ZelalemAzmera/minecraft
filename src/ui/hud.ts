@@ -272,6 +272,7 @@ export function createHUD(): HTMLElement {
     const drumstick = document.createElement('div');
     drumstick.className = 'drumstick';
     drumstick.dataset.index = i.toString();
+    drumstick.dataset.state = 'empty';
     drumstick.style.cssText = `width:9px;height:9px;background:${UI_SPRITES.foodEmpty} no-repeat left top / 9px 9px;image-rendering:pixelated;`;
     hungerBar.appendChild(drumstick);
   }
@@ -491,10 +492,13 @@ export function updateHUD(state: PlayerState, container: HTMLElement): void {
       const drumstickEl = drumstick as HTMLElement;
       if (index < full) {
         drumstickEl.style.backgroundImage = `${UI_SPRITES.foodFull}`;
+        drumstickEl.dataset.state = 'full';
       } else if (index === full && half) {
         drumstickEl.style.backgroundImage = `${UI_SPRITES.foodHalf}`;
+        drumstickEl.dataset.state = 'half';
       } else {
         drumstickEl.style.backgroundImage = `${UI_SPRITES.foodEmpty}`;
+        drumstickEl.dataset.state = 'empty';
       }
     });
   }

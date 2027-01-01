@@ -146,6 +146,7 @@ export class BlockRenderer {
       [BlockType.STONE_BRICKS]: '#7a7a72', [BlockType.NETHER_BRICKS]: '#2e1a1a',
       [BlockType.END_PORTAL]: '#150a24', [BlockType.END_PORTAL_FRAME]: '#3a5a4a',
       [BlockType.END_STONE_BRICKS]: '#d8d0a8',
+      [BlockType.BED]: '#a83232',
     };
     ctx.fillStyle = colors[type] || `hsl(${(type * 47) % 360}, 28%, 48%)`;
     ctx.fillRect(ox, oy, TILE_SIZE, TILE_SIZE);
@@ -183,6 +184,10 @@ export class BlockRenderer {
     if (type === BlockType.TNT) {
       ctx.fillStyle = '#f0e5d5'; ctx.fillRect(ox, oy + 5, TILE_SIZE, 6);
       ctx.fillStyle = '#222'; ctx.font = 'bold 7px monospace'; ctx.fillText('TNT', ox + 2, oy + 11);
+    }
+    if (type === BlockType.BED && face === 'top') {
+      // White pillow at one end of the red bed top.
+      ctx.fillStyle = '#e8e0d0'; ctx.fillRect(ox + 2, oy + 2, TILE_SIZE - 4, 5);
     }
     if (type === BlockType.GLASS) { ctx.strokeStyle = '#e5f4f6'; ctx.strokeRect(ox + 0.5, oy + 0.5, TILE_SIZE - 1, TILE_SIZE - 1); }
   }

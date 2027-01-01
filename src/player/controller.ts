@@ -140,6 +140,11 @@ export class PlayerController {
       this.state.inventory.slots[1] = { type: ItemType.COOKED_BEEF, count: 8 };
       this.state.inventory.slots[2] = { type: BlockType.TORCH, count: 32 };
       this.state.inventory.slots[3] = { type: ItemType.IRON_PICKAXE, count: 1 };
+    } else if (loadoutMode === 'bed') {
+      // Bed kit (slice 1.4 scenario): craft a bed from wool + planks, then sleep.
+      this.state.inventory.slots[0] = { type: BlockType.CRAFTING_TABLE, count: 1 };
+      this.state.inventory.slots[1] = { type: ItemType.WOOL, count: 3 };
+      this.state.inventory.slots[2] = { type: BlockType.WOOD_PLANKS, count: 12 };
     } else if (loadoutMode === 'test') {
       this.state.inventory.slots[0] = { type: BlockType.DIRT, count: 64 };
       this.state.inventory.slots[1] = { type: BlockType.STONE, count: 64 };
@@ -723,6 +728,11 @@ export class PlayerController {
         this.onBlockPlace?.(hit.x, hit.y + 1, hit.z, BlockType.END_PORTAL);
         consumed = true;
       } else if (hit && isBlockEntity && hitEntity) {
+        this.onBlockInteract?.(hit.x, hit.y, hit.z, hitBlock);
+        consumed = true;
+      } else if (hit && hitBlock === BlockType.BED) {
+        // Beds are handled by the game (sleep / spawn point), not a block-entity
+        // UI. Checked before eating so right-clicking a bed never eats food.
         this.onBlockInteract?.(hit.x, hit.y, hit.z, hitBlock);
         consumed = true;
       } else if (this.tryEatSelected()) {

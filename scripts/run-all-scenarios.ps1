@@ -1,7 +1,7 @@
 # Runs every CDP scenario sequentially (they share the :3011 preview + own a
 # Chrome each, so they must not overlap) and writes a one-line summary.
 # Usage:  powershell -NoProfile -ExecutionPolicy Bypass -File scripts/run-all-scenarios.ps1
-param([string[]]$Scenarios = @('survival','combat','save','nether','end'))
+param([string[]]$Scenarios = @('survival','combat','save','nether','end','bed'))
 
 # Accept a single comma-separated list too (powershell -File passes it as one string).
 if ($Scenarios.Count -eq 1 -and $Scenarios[0] -match ',') { $Scenarios = $Scenarios[0] -split ',' }

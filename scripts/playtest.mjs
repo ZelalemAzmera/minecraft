@@ -6,6 +6,7 @@ import { runCombatScenario } from './combat-food-scenario.mjs';
 import { runSaveScenario } from './save-scenario.mjs';
 import { runNetherScenario } from './nether-scenario.mjs';
 import { runEndScenario } from './end-scenario.mjs';
+import { runBedScenario } from './bed-scenario.mjs';
 
 // Each scenario owns its own headless Chrome (see test-e2e.mjs); the port is
 // passed through so concurrent runs never share (and corrupt) one browser.
@@ -204,6 +205,9 @@ try {
       clickElement, waitForValue, waitReady, lookAt, aim, mouse, sleep, GAME_URL });
   } else if (process.env.SCENARIO === 'end') {
     await runEndScenario({ report, cdp, evaluate, screenshot, sendKey, tapKey, click,
+      clickElement, waitForValue, waitReady, lookAt, aim, mouse, sleep, GAME_URL });
+  } else if (process.env.SCENARIO === 'bed') {
+    await runBedScenario({ report, cdp, evaluate, screenshot, sendKey, tapKey, click,
       clickElement, waitForValue, waitReady, lookAt, aim, mouse, sleep, GAME_URL });
   } else {
   await cdp('Page.navigate', { url: GAME_URL });

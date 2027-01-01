@@ -36,6 +36,13 @@ const LEGACY_RECIPES: SimpleRecipe[] = [
     keys: { A: BlockType.WOOD_PLANKS },
     result: { type: BlockType.CRAFTING_TABLE, count: 1 },
   },
+  // Bed (slice 1.4): wool across the top, planks below - sleep + spawn point
+  {
+    id: 'bed',
+    pattern: ['AAA', 'BBB'],
+    keys: { A: ItemType.WOOL, B: BlockType.WOOD_PLANKS },
+    result: { type: BlockType.BED, count: 1 },
+  },
   // Pickaxes
   {
     id: 'wooden_pickaxe',

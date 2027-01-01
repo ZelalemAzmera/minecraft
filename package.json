@@ -14,7 +14,8 @@
     "test:combat": "npm run build && node scripts/test-combat.mjs",
     "test:save": "npm run build && node scripts/test-save.mjs",
     "test:nether": "npm run build && node scripts/test-nether.mjs",
-    "test:end": "npm run build && node scripts/test-end.mjs"
+    "test:end": "npm run build && node scripts/test-end.mjs",
+    "test:bed": "npm run build && node scripts/test-bed.mjs"
   },
   "devDependencies": {
     "tsx": "^4.23.16",

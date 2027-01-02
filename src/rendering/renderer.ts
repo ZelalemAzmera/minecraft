@@ -147,6 +147,7 @@ export class BlockRenderer {
       [BlockType.END_PORTAL]: '#150a24', [BlockType.END_PORTAL_FRAME]: '#3a5a4a',
       [BlockType.END_STONE_BRICKS]: '#d8d0a8',
       [BlockType.BED]: '#a83232',
+      [BlockType.OAK_DOOR]: '#7a5230',
     };
     ctx.fillStyle = colors[type] || `hsl(${(type * 47) % 360}, 28%, 48%)`;
     ctx.fillRect(ox, oy, TILE_SIZE, TILE_SIZE);
@@ -189,6 +190,24 @@ export class BlockRenderer {
       // White pillow at one end of the red bed top.
       ctx.fillStyle = '#e8e0d0'; ctx.fillRect(ox + 2, oy + 2, TILE_SIZE - 4, 5);
     }
+    if (type === BlockType.OAK_DOOR) {
+      // Two recessed panels + a small handle on the door-brown base.
+      ctx.fillStyle = 'rgba(0,0,0,0.22)';
+      ctx.fillRect(ox + 2, oy + 2, TILE_SIZE - 4, 5);
+      ctx.fillRect(ox + 2, oy + 9, TILE_SIZE - 4, 5);
+      ctx.fillStyle = '#3a2a18';
+      ctx.fillRect(ox + TILE_SIZE - 4, oy + 7, 2, 2);
+    }
+    if (type === BlockType.LADDER) {
+      // Cutout tile: transparent background, two rails + rungs.
+      ctx.clearRect(ox, oy, TILE_SIZE, TILE_SIZE);
+      ctx.fillStyle = '#8a5a2b';
+      ctx.fillRect(ox + 2, oy, 2, TILE_SIZE);
+      ctx.fillRect(ox + TILE_SIZE - 4, oy, 2, TILE_SIZE);
+      for (let y = 2; y < TILE_SIZE; y += 5) {
+        ctx.fillRect(ox + 2, oy + y, TILE_SIZE - 4, 2);
+      }
+    }
     if (type === BlockType.GLASS) { ctx.strokeStyle = '#e5f4f6'; ctx.strokeRect(ox + 0.5, oy + 0.5, TILE_SIZE - 1, TILE_SIZE - 1); }
   }
 
@@ -210,6 +229,7 @@ export class BlockRenderer {
 
   private isDecorativeBlock(type: BlockType): boolean {
     return type === BlockType.TORCH || type === BlockType.REDSTONE_TORCH ||
+      type === BlockType.LADDER || // slice 1.5: thin wall panel with cutout alpha
       type === BlockType.REDSTONE_WIRE || type === BlockType.REPEATER || type === BlockType.COMPARATOR ||
       type === BlockType.RAIL || type === BlockType.POWERED_RAIL || type === BlockType.DETECTOR_RAIL ||
       type === BlockType.LEVER || type === BlockType.BUTTON || type === BlockType.PRESSURE_PLATE ||
@@ -267,7 +287,7 @@ export class BlockRenderer {
     }
   }
 
-  private appendSpecialBlock(data: MeshData, type: BlockType, x: number, y: number, z: number, tile: number): boolean {
+  private appendSpecialBlock(data: MeshData, type: BlockType, x: number, y: number, z: number, tile: number, world?: WorldManager): boolean {
     if (type === BlockType.TORCH || type === BlockType.REDSTONE_TORCH) {
       const sprite = type === BlockType.TORCH ? 87 : 88;
       this.appendFace(data, x, y, z, [0.29, 0.08, 0.5], [0.71, 0.92, 0.5], sprite, FaceDirection.NORTH);
@@ -311,6 +331,24 @@ export class BlockRenderer {
       this.appendFace(data, x, y, z, [0, 0.02, 0], [1, 0.02, 1], tile, FaceDirection.TOP);
       return true;
     }
+    if (type === BlockType.LADDER) {
+      // Thin panel against the wall side stored in blockStates (facing:
+      // 0=N/-Z, 1=S/+Z, 2=W/-X, 3=E/+X). Closed doors below reuse the plain
+      // cube path; only the open state needs special geometry.
+      const facing = Number(world?.getBlockState(x, y, z)?.facing ?? 0);
+      if (facing === 1) this.appendCuboid(data, x, y, z, [0.06, 0, 0.88], [0.94, 1, 0.98], tile);
+      else if (facing === 2) this.appendCuboid(data, x, y, z, [0.02, 0, 0.06], [0.12, 1, 0.94], tile);
+      else if (facing === 3) this.appendCuboid(data, x, y, z, [0.88, 0, 0.06], [0.98, 1, 0.94], tile);
+      else this.appendCuboid(data, x, y, z, [0.06, 0, 0.02], [0.94, 1, 0.12], tile);
+      return true;
+    }
+    if (type === BlockType.OAK_DOOR && world?.getBlockState(x, y, z)?.open === true) {
+      // Open door: thin panel folded against one vertical edge of the cell.
+      const facing = Number(world?.getBlockState(x, y, z)?.facing ?? 0);
+      if (facing === 2 || facing === 3) this.appendCuboid(data, x, y, z, [0.08, 0, 0.02], [0.92, 1, 0.14], tile);
+      else this.appendCuboid(data, x, y, z, [0.02, 0, 0.08], [0.14, 1, 0.92], tile);
+      return true;
+    }
     return false;
   }
 
@@ -333,7 +371,7 @@ export class BlockRenderer {
       const def = getBlockDefinition(type);
       if (!def) return;
       const x = worldX + lx, y = baseY + ly, z = worldZ + lz;
-      if (this.appendSpecialBlock(data, type, x, y, z, def.textureTop)) return;
+      if (this.appendSpecialBlock(data, type, x, y, z, def.textureTop, world)) return;
       for (let face = 0; face <= 5; face++) {
         if (!this.shouldRenderFace(world, x, y, z, type, face as FaceDirection)) continue;
         const faceData = FACE_DATA[face as FaceDirection];

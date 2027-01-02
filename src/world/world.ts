@@ -3,7 +3,7 @@ import { Chunk, ChunkSection, chunkIndex, chunkKey, worldToChunkPos, worldToLoca
 import { WorldGenerator } from './generator';
 import { isSolidBlock, isTransparentBlock, getBlockHardness, getBlockLuminosity, getBlockDefinition, canHarvestBlock } from './blocks';
 import { tickFurnace } from './furnace';
-import { decodeChunkIndex, decodeEdits, encodeEdits, SavedBlockEntity, WorldSave } from './persistence';
+import { decodeChunkIndex, decodeEdits, encodeEdits, SavedBlockEntity, SavedBlockState, WorldSave } from './persistence';
 import { VillageSite, buildVillageLayout, groupLayoutByColumn, VILLAGE_RADIUS, VILLAGE_FLATTEN_MARGIN } from './village';
 
 /** Chunk load priority */
@@ -72,6 +72,11 @@ export class WorldManager implements World {
   // are re-applied whenever a chunk is generated, so edits survive chunk
   // unloading, reloads and save/load round trips.
   private blockEdits: Map<string, Map<number, number>> = new Map();
+
+  // Slice 1.5: per-block metadata (door open/facing, ladder facing), keyed by
+  // "x,y,z". Persisted through the save's blockStates field; the mesher reads
+  // it for state-aware geometry and collision reads it via isSolidAt().
+  private blockStates: Map<string, Record<string, unknown>> = new Map();
   private savedPlayerPosition: Vec3 | null = null;
   private worldSpawn: Vec3 = { x: 0, y: 64, z: 0 };
   private inBlockUpdate: boolean = false;
@@ -115,6 +120,10 @@ export class WorldManager implements World {
   /** Apply a validated save snapshot before initialize(). */
   loadSave(save: WorldSave): void {
     this.blockEdits = decodeEdits(save.edits);
+    this.blockStates.clear();
+    for (const entry of save.blockStates ?? []) {
+      this.blockStates.set(entry.x + ',' + entry.y + ',' + entry.z, entry.state);
+    }
     this.blockEntities.clear();
     for (const entity of save.blockEntities) {
       this.blockEntities.set(`${entity.x},${entity.y},${entity.z}`, {
@@ -410,6 +419,11 @@ export class WorldManager implements World {
         // Replacing an interactive block with an ordinary block drops its data.
         this.removeBlockEntity(x, y, z);
       }
+      // Stateful blocks (door/ladder) lose their metadata when removed or
+      // replaced by an ordinary block.
+      if (type !== BlockType.OAK_DOOR && type !== BlockType.LADDER) {
+        this.blockStates.delete(this.blockStateKey(x, y, z));
+      }
       // Notify callbacks
       for (const callback of this.blockChangeCallbacks) {
         callback(x, y, z, oldType, type);
@@ -438,6 +452,49 @@ export class WorldManager implements World {
     }
     
     return changed;
+  }
+
+  private blockStateKey(x: number, y: number, z: number): string {
+    return x + ',' + y + ',' + z;
+  }
+
+  /** Per-block metadata (door open/facing, ladder facing); null when unset. */
+  getBlockState(x: number, y: number, z: number): Record<string, unknown> | null {
+    return this.blockStates.get(this.blockStateKey(x, y, z)) ?? null;
+  }
+
+  /** Store per-block metadata and rebuild the section that renders it. */
+  setBlockState(x: number, y: number, z: number, state: Record<string, unknown>): void {
+    this.blockStates.set(this.blockStateKey(x, y, z), state);
+    const chunkPos = worldToChunkPos(x, z);
+    const chunk = this.getChunk(chunkPos);
+    const local = worldToLocal(x, y, z);
+    const section = chunk?.getSection(Math.floor(local.y / 16));
+    if (section) {
+      section.meshDirty = true;
+      chunk.dirty = true;
+    }
+  }
+
+  /**
+   * State-aware solidity: an open door is passable even though its block
+   * definition is solid. Collision should use this instead of isSolidBlock.
+   */
+  isSolidAt(x: number, y: number, z: number): boolean {
+    const type = this.getBlock(x, y, z);
+    if (!isSolidBlock(type)) return false;
+    if (type === BlockType.OAK_DOOR && this.getBlockState(x, y, z)?.open === true) return false;
+    return true;
+  }
+
+  /** Serialize per-block metadata for the save. */
+  serializeBlockStates(): SavedBlockState[] {
+    const out: SavedBlockState[] = [];
+    for (const [key, state] of this.blockStates) {
+      const parts = key.split(',').map(Number);
+      out.push({ x: parts[0], y: parts[1], z: parts[2], state });
+    }
+    return out;
   }
 
   private markAdjacentSectionsDirty(chunkPos: ChunkPos, localX: number, localY: number, localZ: number): void {

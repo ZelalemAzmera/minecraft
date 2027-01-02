@@ -1,7 +1,7 @@
 import * as THREE from 'three';
 import { Vec3, PlayerState, GameMode, BlockType, ItemType, FaceDirection, ItemStack, Entity, EntityType } from '../types';
 import { WorldManager } from '../world/world';
-import { isSolidBlock, getBlockDefinition } from '../world/blocks';
+import { getBlockDefinition } from '../world/blocks';
 import { findAttackTarget, getAttackDamage, rayAABB } from '../entities/combat';
 import { damageMob } from '../mobs';
 import { getFoodValue, canEat, applyFood } from '../food';
@@ -25,6 +25,7 @@ const SNEAK_SPEED = 1.3;
 const FLY_SPEED = 10.0;
 const JUMP_VELOCITY = 8.5;
 const GRAVITY = 24;
+const LADDER_CLIMB_SPEED = 2.2; // blocks/second while climbing (slice 1.5)
 const TERMINAL_VELOCITY = -50;
 const DRAG_AIR = 0.98;
 const DRAG_GROUND = 0.6;
@@ -145,6 +146,13 @@ export class PlayerController {
       this.state.inventory.slots[0] = { type: BlockType.CRAFTING_TABLE, count: 1 };
       this.state.inventory.slots[1] = { type: ItemType.WOOL, count: 3 };
       this.state.inventory.slots[2] = { type: BlockType.WOOD_PLANKS, count: 12 };
+    } else if (loadoutMode === 'doorladder') {
+      // Door & ladder kit (slice 1.5 scenario): craft, place, toggle, climb,
+      // persist. Dirt provides the wall the ladder attaches to.
+      this.state.inventory.slots[0] = { type: BlockType.CRAFTING_TABLE, count: 1 };
+      this.state.inventory.slots[1] = { type: BlockType.WOOD_PLANKS, count: 12 };
+      this.state.inventory.slots[2] = { type: ItemType.STICK, count: 8 };
+      this.state.inventory.slots[3] = { type: BlockType.DIRT, count: 8 };
     } else if (loadoutMode === 'test') {
       this.state.inventory.slots[0] = { type: BlockType.DIRT, count: 64 };
       this.state.inventory.slots[1] = { type: BlockType.STONE, count: 64 };
@@ -363,6 +371,21 @@ export class PlayerController {
     if (this.input.left) moveX -= 1;
     if (this.input.right) moveX += 1;
     
+    // Slice 1.5: ladder climbing. While the body overlaps a ladder, gravity
+    // is suspended and forward/backward climb up/down instead of strafing
+    // (vanilla-style). Falling onto a ladder grabs it automatically because
+    // an idle climb sets velocity.y to 0.
+    if (this.isTouchingLadder()) {
+      this.state.velocity.x = 0;
+      this.state.velocity.z = 0;
+      this.state.velocity.y = this.input.forward ? LADDER_CLIMB_SPEED
+        : this.input.backward ? -LADDER_CLIMB_SPEED : 0;
+      this.state.isGrounded = false;
+      if (this.input.forward || this.input.backward) this.fallTracker.reset();
+      this.integrateMovement(deltaTime);
+      return;
+    }
+    
     // Normalize diagonal movement
     if (moveX !== 0 && moveZ !== 0) {
       const len = Math.sqrt(moveX * moveX + moveZ * moveZ);
@@ -389,7 +412,12 @@ export class PlayerController {
     // Gravity and terminal velocity, in blocks per second.
     this.state.velocity.y = Math.max(TERMINAL_VELOCITY, this.state.velocity.y - GRAVITY * deltaTime);
     
-    // Integrate in bounded substeps so fast falls cannot tunnel through blocks.
+    this.integrateMovement(deltaTime);
+  }
+  
+  /** Integrate velocity into position in bounded substeps so fast falls
+   *  cannot tunnel through blocks. Shared by normal and ladder movement. */
+  private integrateMovement(deltaTime: number): void {
     const maxMovement = Math.max(
       Math.abs(this.state.velocity.x),
       Math.abs(this.state.velocity.y),
@@ -404,6 +432,24 @@ export class PlayerController {
       this.state.position.z += this.state.velocity.z * stepTime;
       this.resolveCollisions(previousPosition);
     }
+  }
+  
+  /** True when the player's body overlaps a ladder block (slice 1.5). */
+  private isTouchingLadder(): boolean {
+    const p = this.state.position;
+    const radius = 0.3;
+    const height = 1.8;
+    const minX = Math.floor(p.x - radius), maxX = Math.floor(p.x + radius);
+    const minZ = Math.floor(p.z - radius), maxZ = Math.floor(p.z + radius);
+    const minY = Math.floor(p.y), maxY = Math.floor(p.y + height);
+    for (let x = minX; x <= maxX; x++) {
+      for (let z = minZ; z <= maxZ; z++) {
+        for (let y = minY; y <= maxY; y++) {
+          if (this.world.getBlock(x, y, z) === BlockType.LADDER) return true;
+        }
+      }
+    }
+    return false;
   }
   
   /** Update movement for creative/spectator mode */
@@ -503,7 +549,7 @@ export class PlayerController {
           // the latter also covers thin snow layers above the block top.
           for (let groundY = firstGroundY; groundY >= firstGroundY - 1; groundY--) {
             const block = this.world.getBlock(x, groundY, z);
-            if (block === BlockType.AIR || !isSolidBlock(block)) continue;
+            if (block === BlockType.AIR || !this.world.isSolidAt(x, groundY, z)) continue;
             const top = groundY + 1 + getSnowLayerHeight(block, this.world.getBiome(x, z));
             // Snow sits slightly above the block top, so allow a fall that
             // starts at the base top to settle onto that thin surface too.
@@ -524,8 +570,7 @@ export class PlayerController {
       const ceilingY = Math.floor(headY) + 1;
       for (let x = minX; x <= maxX; x++) {
         for (let z = minZ; z <= maxZ; z++) {
-          const block = this.world.getBlock(x, maxY, z);
-          if (block !== BlockType.AIR && isSolidBlock(block) && this.state.position.y + height > maxY) {
+          if (this.world.isSolidAt(x, maxY, z) && this.state.position.y + height > maxY) {
             this.state.position.y = maxY - height;
             this.state.velocity.y = 0;
             return;
@@ -545,14 +590,17 @@ export class PlayerController {
       const feetY = Math.floor(this.state.position.y);
       const ownX = Math.floor(this.state.position.x);
       const ownZ = Math.floor(this.state.position.z);
-      const ahead = this.world.getBlock(aheadX, feetY, aheadZ);
       // Also require headroom in the player's own column, otherwise an
-      // overhang would shove the player inside a solid block.
-      if (ahead !== BlockType.AIR && isSolidBlock(ahead) &&
-          !isSolidBlock(this.world.getBlock(aheadX, feetY + 1, aheadZ)) &&
-          !isSolidBlock(this.world.getBlock(aheadX, feetY + 2, aheadZ)) &&
-          !isSolidBlock(this.world.getBlock(ownX, feetY + 1, ownZ)) &&
-          !isSolidBlock(this.world.getBlock(ownX, feetY + 2, ownZ))) {
+      // overhang would shove the player inside a solid block. Doors are
+      // excluded: stepping over a closed door would defeat its purpose
+      // (slice 1.5 - the single-block door relies on blocking movement).
+      const aheadBlock = this.world.getBlock(aheadX, feetY, aheadZ);
+      if (aheadBlock !== BlockType.OAK_DOOR &&
+          this.world.isSolidAt(aheadX, feetY, aheadZ) &&
+          !this.world.isSolidAt(aheadX, feetY + 1, aheadZ) &&
+          !this.world.isSolidAt(aheadX, feetY + 2, aheadZ) &&
+          !this.world.isSolidAt(ownX, feetY + 1, ownZ) &&
+          !this.world.isSolidAt(ownX, feetY + 2, ownZ)) {
         this.state.position.y = feetY + 1;
       }
     }
@@ -566,8 +614,7 @@ export class PlayerController {
     if (this.state.velocity.x > 0) {
       for (let y = horizontalMinY; y <= horizontalMaxY; y++) {
         for (let z = minZ; z <= maxZ; z++) {
-          const block = this.world.getBlock(maxX, y, z);
-          if (block !== BlockType.AIR && isSolidBlock(block) && this.state.position.x + radius > maxX) {
+          if (this.world.isSolidAt(maxX, y, z) && this.state.position.x + radius > maxX) {
             this.state.position.x = maxX - radius;
             this.state.velocity.x = 0;
           }
@@ -576,8 +623,7 @@ export class PlayerController {
     } else if (this.state.velocity.x < 0) {
       for (let y = horizontalMinY; y <= horizontalMaxY; y++) {
         for (let z = minZ; z <= maxZ; z++) {
-          const block = this.world.getBlock(minX, y, z);
-          if (block !== BlockType.AIR && isSolidBlock(block) && this.state.position.x - radius < minX + 1) {
+          if (this.world.isSolidAt(minX, y, z) && this.state.position.x - radius < minX + 1) {
             this.state.position.x = minX + 1 + radius;
             this.state.velocity.x = 0;
           }
@@ -593,8 +639,7 @@ export class PlayerController {
     if (this.state.velocity.z > 0) {
       for (let y = horizontalMinY; y <= horizontalMaxY; y++) {
         for (let x = zMinX; x <= zMaxX; x++) {
-          const block = this.world.getBlock(x, y, maxZ);
-          if (block !== BlockType.AIR && isSolidBlock(block) && this.state.position.z + radius > maxZ) {
+          if (this.world.isSolidAt(x, y, maxZ) && this.state.position.z + radius > maxZ) {
             this.state.position.z = maxZ - radius;
             this.state.velocity.z = 0;
           }
@@ -603,8 +648,7 @@ export class PlayerController {
     } else if (this.state.velocity.z < 0) {
       for (let y = horizontalMinY; y <= horizontalMaxY; y++) {
         for (let x = zMinX; x <= zMaxX; x++) {
-          const block = this.world.getBlock(x, y, minZ);
-          if (block !== BlockType.AIR && isSolidBlock(block) && this.state.position.z - radius < minZ + 1) {
+          if (this.world.isSolidAt(x, y, minZ) && this.state.position.z - radius < minZ + 1) {
             this.state.position.z = minZ + 1 + radius;
             this.state.velocity.z = 0;
           }
@@ -735,11 +779,19 @@ export class PlayerController {
         // UI. Checked before eating so right-clicking a bed never eats food.
         this.onBlockInteract?.(hit.x, hit.y, hit.z, hitBlock);
         consumed = true;
+      } else if (hit && hitBlock === BlockType.OAK_DOOR) {
+        // Right-clicking a door toggles it open/closed (slice 1.5).
+        this.onBlockInteract?.(hit.x, hit.y, hit.z, hitBlock);
+        consumed = true;
       } else if (this.tryEatSelected()) {
         consumed = true;
       } else if (hit && !entityInFront) {
         const placePos = this.world.getPlacePosition(origin, direction, reach);
-        if (placePos) this.handleBlockPlace(placePos.x, placePos.y, placePos.z);
+        // Horizontal facing (0=N, 1=S, 2=W, 3=E) for door/ladder placement states.
+        const facing = Math.abs(direction.x) > Math.abs(direction.z)
+          ? (direction.x > 0 ? 3 : 2)
+          : (direction.z > 0 ? 1 : 0);
+        if (placePos) this.handleBlockPlace(placePos.x, placePos.y, placePos.z, facing);
         consumed = true;
       }
       this.input.rightClick = false;
@@ -939,17 +991,24 @@ export class PlayerController {
   }
   
   /** Handle block placing */
-  private handleBlockPlace(x: number, y: number, z: number): void {
+  private handleBlockPlace(x: number, y: number, z: number, facing: number = 0): void {
     const item = this.getSelectedItem();
     if (!item) return;
     
-    // Check if placeable block
+    // Check if placeable block. Ladders are non-solid but placeable: they
+    // attach to a wall (slice 1.5).
     const def = getBlockDefinition(item.type as BlockType);
-    if (!def || !def.solid) return;
+    if (!def || (!def.solid && !def.placeableNonSolid)) return;
     
-    // Check if space is empty
-    const current = this.world.getBlock(x, y, z);
-    if (current !== BlockType.AIR && isSolidBlock(current)) return;
+    // Check if space is empty (state-aware: an open door cell is passable)
+    if (this.world.isSolidAt(x, y, z)) return;
+    
+    // Ladders must attach to a solid wall on their facing side (0=N, 1=S, 2=W, 3=E).
+    if (item.type === BlockType.LADDER) {
+      const wallX = facing === 2 ? -1 : facing === 3 ? 1 : 0;
+      const wallZ = facing === 0 ? -1 : facing === 1 ? 1 : 0;
+      if (!this.world.isSolidAt(x + wallX, y, z + wallZ)) return;
+    }
     
     // Don't place inside player
     const playerFeet = { x: Math.floor(this.state.position.x), y: Math.floor(this.state.position.y), z: Math.floor(this.state.position.z) };
@@ -961,6 +1020,11 @@ export class PlayerController {
     
     // Place block, then consume the item only when placement actually succeeded.
     if (!this.world.setBlock(x, y, z, item.type as BlockType)) return;
+    // Seed blockStates for stateful blocks (slice 1.5): doors and ladders
+    // store the placement facing; doors start closed.
+    if (item.type === BlockType.OAK_DOOR || item.type === BlockType.LADDER) {
+      this.world.setBlockState(x, y, z, { facing, open: false });
+    }
     playSfx('place', item.type as BlockType);
     if (this.state.gamemode !== GameMode.CREATIVE) {
       item.count--;
@@ -970,6 +1034,23 @@ export class PlayerController {
     }
     this.onBlockPlace?.(x, y, z, item.type as BlockType);
     this.onInventoryChange?.();
+  }
+  
+  /**
+   * Where would the selected item be placed if right-clicked right now?
+   * Mirrors handleInteraction's origin/direction/reach exactly, so the
+   * answer is the cell a real placement would use (test/diagnostic helper).
+   */
+  getPlacementPrediction(): { x: number; y: number; z: number } | null {
+    const reach = this.state.gamemode === GameMode.CREATIVE ? this.creativeReach : this.reachDistance;
+    const origin = new THREE.Vector3(
+      this.state.position.x,
+      this.state.position.y + this.cameraHeight,
+      this.state.position.z
+    );
+    const direction = new THREE.Vector3();
+    this.camera.getWorldDirection(direction);
+    return this.world.getPlacePosition(origin, direction, reach);
   }
   
   /** Pick block (middle click) */

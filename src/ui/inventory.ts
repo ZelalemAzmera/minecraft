@@ -43,6 +43,22 @@ const LEGACY_RECIPES: SimpleRecipe[] = [
     keys: { A: ItemType.WOOL, B: BlockType.WOOD_PLANKS },
     result: { type: BlockType.BED, count: 1 },
   },
+  // Oak Door (slice 1.5): six planks in two columns yield three doors
+  // (vanilla 1.20 recipe data, verified against minecraft-assets).
+  {
+    id: 'oak_door',
+    pattern: ['AA', 'AA', 'AA'],
+    keys: { A: BlockType.WOOD_PLANKS },
+    result: { type: BlockType.OAK_DOOR, count: 3 },
+  },
+  // Ladder (slice 1.5): seven sticks in the vanilla bracket yield three
+  // ladders (vanilla 1.20 recipe data).
+  {
+    id: 'ladder',
+    pattern: ['A A', 'AAA', 'A A'],
+    keys: { A: ItemType.STICK },
+    result: { type: BlockType.LADDER, count: 3 },
+  },
   // Pickaxes
   {
     id: 'wooden_pickaxe',

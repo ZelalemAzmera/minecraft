@@ -477,16 +477,18 @@ export async function runSurvivalScenario(ctx) {
   // =========================================================================
   // Iron ore (hardness 3) breaks ~2x slower than stone, and the fixed-timestep
   // simulation runs below real time under the software renderer (see digDown's
-  // 90s budget). Give each block a generous per-block timeout, and skip blocks
-  // that already failed once so a single stuck/slow block can't consume the
-  // whole iteration budget before the other vein blocks get a chance.
+  // 90s budget). Far vein blocks (3-4.5m) are aim-unstable at range - a single
+  // hold often times out - so retry each block up to twice with a generous
+  // timeout, prioritising iron retries over exposing stone. The inventory count
+  // (below) is the ground truth: a block can break near the hold-timeout with
+  // its drop picked up a tick later.
   const ironMined = [];
   const ironExtraStone = [];
-  const failedIron = new Set();
+  const ironAttempts = new Map();
   let ironOre = await count(12);
-  for (let i = 0; i < 20 && ironOre < 3; i++) {
+  for (let i = 0; i < 22 && ironOre < 3; i++) {
     const visible = await findVisible([12], 4.6);
-    let target = visible.find(b => !failedIron.has(b.x + ',' + b.y + ',' + b.z));
+    let target = visible.find(b => (ironAttempts.get(b.x + ',' + b.y + ',' + b.z) ?? 0) < 2);
     let kind = 'iron';
     if (!target) {
       // The cave landing position can shift slightly while falling. If the
@@ -500,17 +502,20 @@ export async function runSurvivalScenario(ctx) {
     }
     if (!target) break;
     const key = target.x + ',' + target.y + ',' + target.z;
-    const result = await mine(target, kind === 'iron' ? 12 : 4, kind === 'iron' ? 40000 : 25000);
-    if (kind === 'iron') {
-      ironMined.push(result);
-      if (!result.broken) failedIron.add(key);
-    } else ironExtraStone.push(result);
+    if (kind === 'iron') ironAttempts.set(key, (ironAttempts.get(key) ?? 0) + 1);
+    const result = await mine(target, kind === 'iron' ? 12 : 4, kind === 'iron' ? 55000 : 25000);
+    if (kind === 'iron') ironMined.push(result); else ironExtraStone.push(result);
     ironOre = await count(12);
     await sleep(180);
   }
   record('mine-iron-ore', {
     ironOre, ironMined, ironExtraStone, inventory: await inventorySnapshot(),
-    passed: ironOre >= 3 && ironMined.filter(r => r.broken && r.countAfter > r.countBefore).length >= 3,
+    // Goal: collect 3 iron ore (proves stone-pickaxe mining works). A far
+    // vein block can break near the hold-timeout with its drop picked up a
+    // tick later, so counting only cleanly-detected breaks under-reports real
+    // progress (observed: 3 iron collected but 2 clean detections). The
+    // inventory count is the ground truth.
+    passed: ironOre >= 3,
   });
 
   // =========================================================================

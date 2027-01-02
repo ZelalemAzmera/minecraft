@@ -44,6 +44,11 @@ export class ChunkSection {
   public meshDirty: boolean = true;
   public nonAirCount: number = 0;
   public transparentCount: number = 0;
+  // Slice 1.7 lighting: cached per-section sky/block light (0-15 per block),
+  // recomputed when the section's blocks change (lightDirty) or on first mesh.
+  public blockLight: Uint8Array | null = null;
+  public skyLight: Uint8Array | null = null;
+  public lightDirty: boolean = true;
 
   constructor(y: number) {
     this.y = y;
@@ -68,6 +73,7 @@ export class ChunkSection {
     this.blocks[idx] = type;
     this.dirty = true;
     this.meshDirty = true;
+    this.lightDirty = true;
 
     if (oldType !== BlockType.AIR) this.nonAirCount--;
     if (type !== BlockType.AIR) this.nonAirCount++;

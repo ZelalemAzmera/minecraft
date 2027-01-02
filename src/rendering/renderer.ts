@@ -1,9 +1,10 @@
 import * as THREE from 'three';
-import { BiomeType, BlockType, CHUNK_SIZE, FaceDirection, Vec3, ChunkPos, FACE_DATA } from '../types';
+import { BiomeType, BlockType, CHUNK_SIZE, CHUNK_HEIGHT, FaceDirection, Vec3, ChunkPos, FACE_DATA } from '../types';
 import { Chunk, ChunkSection, SECTION_SIZE, chunkKey } from '../world/chunk';
 import type { WorldManager } from '../world/world';
 import { getBlockDefinition, isTransparentBlock, TEXTURES, BLOCK_DEFINITIONS } from '../world/blocks';
 import { getSnowLayerHeight } from '../world/surfaces';
+import { computeSectionLighting, lightBrightness, dayLightFactor, lightIndex } from '../world/lighting';
 import { LOCAL_MINECRAFT_TEXTURES } from './minecraftTextures';
 
 const ATLAS_TILES = 16;
@@ -362,10 +363,51 @@ export class BlockRenderer {
     return isTransparentBlock(neighbor) && neighbor !== type;
   }
 
+  /**
+   * Lazily compute (and cache) this section's sky/block light. Sky access is
+   * resolved against the live world; the result is stored on the section and
+   * reused across the three category mesh passes until a block change flags it
+   * dirty (ChunkSection.setBlock).
+   */
+  private ensureSectionLighting(chunk: Chunk, section: ChunkSection, world: WorldManager): void {
+    if (!section.lightDirty && section.blockLight && section.skyLight) return;
+    const baseX = chunk.position.x * CHUNK_SIZE;
+    const baseZ = chunk.position.z * CHUNK_SIZE;
+    const baseY = section.y * SECTION_SIZE;
+    const S = SECTION_SIZE;
+    const isOpaque = (type: BlockType): boolean => {
+      const d = getBlockDefinition(type);
+      return !!d && d.solid && !d.transparent;
+    };
+    const hasSkyAccess = (lx: number, lz: number): boolean => {
+      // Cheap early-out: an opaque top layer admits no sky light into the
+      // section, so covered (underground) columns skip the world scan entirely.
+      if (isOpaque(section.getBlock(lx, S - 1, lz))) return false;
+      const ax = baseX + lx, az = baseZ + lz;
+      for (let y = baseY + S; y < CHUNK_HEIGHT; y++) {
+        if (isOpaque(world.getBlock(ax, y, az))) return false;
+      }
+      return true;
+    };
+    const result = computeSectionLighting({
+      getBlock: (x, y, z) => section.getBlock(x, y, z),
+      isOpaque,
+      luminosity: (type) => getBlockDefinition(type)?.luminosity ?? 0,
+      hasSkyAccess,
+    });
+    section.blockLight = result.blockLight;
+    section.skyLight = result.skyLight;
+    section.lightDirty = false;
+  }
+
   private buildSection(chunk: Chunk, section: ChunkSection, world: WorldManager, category: RenderCategory): THREE.BufferGeometry | null {
     const data: MeshData = { positions: [], normals: [], uvs: [], colors: [], indices: [] };
     const baseY = section.y * SECTION_SIZE;
     const worldX = chunk.position.x * CHUNK_SIZE, worldZ = chunk.position.z * CHUNK_SIZE;
+    this.ensureSectionLighting(chunk, section, world);
+    const dayFactor = dayLightFactor(world.getTimeOfDay());
+    const lightBlock = section.blockLight!;
+    const lightSky = section.skyLight!;
     section.forEachBlock((lx, ly, lz, type) => {
       if (this.categoryFor(type) !== category) return;
       const def = getBlockDefinition(type);
@@ -382,7 +424,13 @@ export class BlockRenderer {
         if (snowyBiome && type === BlockType.GRASS && direction !== FaceDirection.TOP && direction !== FaceDirection.BOTTOM) {
           tile = GRASS_SNOW_SIDE_TILE;
         }
-        const shade = FACE_SHADE[face], start = data.positions.length / 3;
+        // Slice 1.7 lighting: darken faces by the block's combined light
+        // (sky light scaled by time of day, vs block light), with an ambient
+        // floor so unlit geometry stays faintly visible.
+        const li = lightIndex(lx, ly, lz);
+        const lightLevel = Math.max(lightSky[li] * dayFactor, lightBlock[li]);
+        const shade = FACE_SHADE[face] * lightBrightness(lightLevel);
+        const start = data.positions.length / 3;
         const tx = tile % ATLAS_TILES, ty = Math.floor(tile / ATLAS_TILES);
         for (let i = 0; i < 4; i++) {
           data.positions.push(x + faceData.vertices[i * 3], y + faceData.vertices[i * 3 + 1], z + faceData.vertices[i * 3 + 2]);

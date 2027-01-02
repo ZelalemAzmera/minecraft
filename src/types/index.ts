@@ -195,6 +195,9 @@ export interface ChunkPos {
   z: number;
 }
 
+/** Bubble units of breath a player starts with (slice 1.6: swimming/drowning). */
+export const MAX_OXYGEN = 10;
+
 /** Player state */
 export interface PlayerState {
   position: Vec3;
@@ -205,6 +208,8 @@ export interface PlayerState {
   hunger: number;
   maxHunger: number;
   saturation: number;
+  /** Breath remaining (0..MAX_OXYGEN); drains underwater, causes drowning at 0. */
+  oxygen: number;
   experience: number;
   level: number;
   gamemode: GameMode;

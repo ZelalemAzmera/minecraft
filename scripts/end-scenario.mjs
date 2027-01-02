@@ -65,7 +65,12 @@ export async function runEndScenario({ report, cdp, evaluate, screenshot, sendKe
   let walk = { ok: false, distance: null };
   let stalls = 0;
   let lastDist = Infinity;
-  for (let i = 0; i < 90 && !walk.ok; i++) {
+  // Naive straight-line walking over generated End terrain is timing-sensitive:
+  // under load the sim rate drifts and the player can stick on an obstacle a
+  // few blocks short. Give it more iterations, and on a stall jump AND strafe
+  // sideways (alternating) so it works around steps and walls instead of
+  // bouncing straight back into the same one.
+  for (let i = 0; i < 150 && !walk.ok; i++) {
     const pos = await evaluate('({ ...game.player.getState().position })');
     const dist = Math.hypot(pos.x - room.cx, pos.z - room.cz);
     walk = { ok: dist < 7, distance: dist, iteration: i };
@@ -74,8 +79,14 @@ export async function runEndScenario({ report, cdp, evaluate, screenshot, sendKe
     lastDist = dist;
     await lookAt({ x: room.cx + 0.5, y: room.groundY + 1.5, z: room.cz + 0.5 });
     await sleep(150);
-    if (stalls >= 4) { await jump(); stalls = 0; }
-    await holdKey('KeyW', 'w', 87, 350);
+    if (stalls >= 3) {
+      await jump();
+      const strafeRight = (i % 6) < 3;
+      await holdKey(strafeRight ? 'KeyD' : 'KeyA', strafeRight ? 'd' : 'a', strafeRight ? 68 : 65, 320);
+      stalls = 0;
+    } else {
+      await holdKey('KeyW', 'w', 87, 350);
+    }
   }
   record('end-walk-to-stronghold', {
     walk, room,

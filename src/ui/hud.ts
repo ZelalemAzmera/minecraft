@@ -1,4 +1,4 @@
-import { PlayerState, GameMode, ItemStack, BlockType, ItemType } from '../types';
+import { PlayerState, GameMode, ItemStack, BlockType, ItemType, MAX_OXYGEN } from '../types';
 import { getBlockDefinition, BLOCK_DEFINITIONS } from '../world/blocks';
 import { getItemIcon } from './itemIcons';
 import { getDurabilityFraction } from '../items/durability';
@@ -279,6 +279,33 @@ export function createHUD(): HTMLElement {
   statusRow.append(healthBar, hungerBar);
   container.appendChild(statusRow);
   
+  // Oxygen (breath) bar (slice 1.6): sits above the hunger bar and is only
+  // visible while breath is draining (underwater). Right-aligned to match.
+  const oxygenBar = document.createElement('div');
+  oxygenBar.id = 'oxygen-bar';
+  oxygenBar.style.cssText = `
+    position: absolute;
+    bottom: 60px;
+    left: 50%;
+    width: 182px;
+    height: 9px;
+    transform: translateX(-50%) scale(var(--hud-scale));
+    transform-origin: bottom center;
+    display: flex;
+    flex-direction: row-reverse;
+    gap: 0;
+    visibility: hidden;
+  `;
+  for (let i = 0; i < 10; i++) {
+    const bubble = document.createElement('div');
+    bubble.className = 'bubble';
+    bubble.dataset.index = i.toString();
+    bubble.dataset.state = 'empty';
+    bubble.style.cssText = `width:9px;height:9px;background:${UI_SPRITES.bubbleEmpty} no-repeat left top / 9px 9px;image-rendering:pixelated;`;
+    oxygenBar.appendChild(bubble);
+  }
+  container.appendChild(oxygenBar);
+  
   // Experience bar
   const expBar = document.createElement('div');
   expBar.id = 'exp-bar';
@@ -499,6 +526,25 @@ export function updateHUD(state: PlayerState, container: HTMLElement): void {
       } else {
         drumstickEl.style.backgroundImage = `${UI_SPRITES.foodEmpty}`;
         drumstickEl.dataset.state = 'empty';
+      }
+    });
+  }
+  
+  // Oxygen (breath) bubbles (slice 1.6): visible only while breath is draining.
+  const oxygenBar = container.querySelector('#oxygen-bar') as HTMLElement;
+  if (oxygenBar) {
+    const oxygen = Math.max(0, Math.min(MAX_OXYGEN, state.oxygen ?? MAX_OXYGEN));
+    const bubbles = oxygenBar.querySelectorAll('.bubble');
+    const full = Math.round(oxygen);
+    oxygenBar.style.visibility = oxygen < MAX_OXYGEN ? 'visible' : 'hidden';
+    bubbles.forEach((bubble, index) => {
+      const bubbleEl = bubble as HTMLElement;
+      if (index < full) {
+        bubbleEl.style.backgroundImage = `${UI_SPRITES.bubbleFull}`;
+        bubbleEl.dataset.state = 'full';
+      } else {
+        bubbleEl.style.backgroundImage = `${UI_SPRITES.bubbleEmpty}`;
+        bubbleEl.dataset.state = 'empty';
       }
     });
   }

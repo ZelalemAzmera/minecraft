@@ -1,4 +1,4 @@
-import { BlockType, CHUNK_HEIGHT, CHUNK_SIZE, ItemStack, Vec3 } from '../types';
+import { BlockType, CHUNK_HEIGHT, CHUNK_SIZE, ItemStack, Vec3, MAX_OXYGEN } from '../types';
 import { getMaxDurability } from '../items/registry';
 
 /** localStorage key for the single-player save slot. */
@@ -20,6 +20,8 @@ export interface SavedPlayerState {
   armor?: (ItemStack | null)[];
   /** Game mode — Save v2. */
   gamemode?: number;
+  /** Breath remaining (0..MAX_OXYGEN) — slice 1.6; older saves default to full. */
+  oxygen?: number;
 }
 
 /** A persisted per-block state entry (door open/facing, bed, ladder) — Save v2. */
@@ -169,7 +171,8 @@ export function sanitizePlayerSave(raw: unknown): SavedPlayerState | null {
     for (let i = 0; i < 4; i++) armor[i] = sanitizeItem(p.armor[i]);
   }
   const gamemode = Math.max(0, Math.min(3, Math.floor(finiteNumber(p.gamemode) ?? 0)));
-  return { position, rotation, health, hunger, saturation, experience, level, selectedSlot, inventory, armor, gamemode };
+  const oxygen = Math.max(0, Math.min(MAX_OXYGEN, finiteNumber(p.oxygen) ?? MAX_OXYGEN));
+  return { position, rotation, health, hunger, saturation, experience, level, selectedSlot, inventory, armor, gamemode, oxygen };
 }
 
 function sanitizeBlockEntities(raw: unknown): SavedBlockEntity[] {

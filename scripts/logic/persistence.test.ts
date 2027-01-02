@@ -69,6 +69,7 @@ test('world save serializes and parses back all fields', () => {
       inventory: [{ type: ItemType.IRON_PICKAXE, count: 1, damage: 4 }, null, { type: ItemType.COOKED_BEEF, count: 12 }],
       armor: [null, { type: ItemType.IRON_HELMET, count: 1 }, null, null],
       gamemode: 1,
+      oxygen: 7,
     },
   };
 

@@ -29,6 +29,10 @@ export const UI_SPRITES = {
   armorFull: icon('<rect x="1" y="1" width="7" height="2" fill="#c9c9c9"/><rect x="2" y="3" width="5" height="4" fill="#c9c9c9"/><rect x="1" y="1" width="7" height="1" fill="#e6e6e6"/><rect x="2" y="6" width="5" height="1" fill="#8f8f8f"/><rect x="4" y="1" width="1" height="2" fill="#2a2620"/>'),
   armorHalf: icon('<rect x="1" y="1" width="4" height="2" fill="#c9c9c9"/><rect x="5" y="1" width="3" height="2" fill="#3a352e"/><rect x="2" y="3" width="3" height="4" fill="#c9c9c9"/><rect x="5" y="3" width="2" height="4" fill="#3a352e"/><rect x="4" y="1" width="1" height="2" fill="#2a2620"/>'),
   armorEmpty: icon('<rect x="1" y="1" width="7" height="2" fill="#3a352e"/><rect x="2" y="3" width="5" height="4" fill="#3a352e"/><rect x="4" y="1" width="1" height="2" fill="#211d18"/>'),
+  // Breath bubbles (slice 1.6): light-blue bubble with a highlight, and a dark
+  // empty container shown as oxygen drains.
+  bubbleFull: icon('<circle cx="4" cy="4" r="3" fill="#9fcdec"/><circle cx="3" cy="3" r="1" fill="#eaf6fd"/>'),
+  bubbleEmpty: icon('<circle cx="4" cy="4" r="3" fill="#2a2620"/>'),
   experienceBackground: localHudSprite('experience_bar_background') ?? sprite('<rect x="0" y="0" width="182" height="5" fill="#171512"/><rect x="1" y="1" width="180" height="3" fill="#4a5144"/>'),
   experienceProgress: localHudSprite('experience_bar_progress') ?? sprite('<rect x="0" y="0" width="182" height="5" fill="#c6e760"/><rect x="0" y="0" width="182" height="2" fill="#e4f593"/>'),
 };

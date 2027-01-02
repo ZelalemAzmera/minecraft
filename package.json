@@ -16,7 +16,8 @@
     "test:nether": "npm run build && node scripts/test-nether.mjs",
     "test:end": "npm run build && node scripts/test-end.mjs",
     "test:bed": "npm run build && node scripts/test-bed.mjs",
-    "test:doorladder": "npm run build && node scripts/test-doorladder.mjs"
+    "test:doorladder": "npm run build && node scripts/test-doorladder.mjs",
+    "test:swim": "npm run build && node scripts/test-swim.mjs"
   },
   "devDependencies": {
     "tsx": "^4.23.16",

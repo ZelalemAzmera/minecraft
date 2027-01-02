@@ -740,6 +740,30 @@ export class WorldManager implements World {
     return null;
   }
   
+  /**
+   * DDA raycast that stops at fluid blocks (water/lava). The solid raycast
+   * passes straight through water (it is not solid), so bucket scooping needs
+   * its own fluid-aware target. Returns the fluid block or null.
+   */
+  raycastFluid(origin: Vec3, direction: Vec3, maxDistance: number = 5): { x: number; y: number; z: number } | null {
+    const step = 0.05;
+    let distance = 0;
+    while (distance < maxDistance) {
+      const x = origin.x + direction.x * distance;
+      const y = origin.y + direction.y * distance;
+      const z = origin.z + direction.z * distance;
+      const blockX = Math.floor(x);
+      const blockY = Math.floor(y);
+      const blockZ = Math.floor(z);
+      const block = this.getBlock(blockX, blockY, blockZ);
+      if (block === BlockType.WATER || block === BlockType.LAVA) {
+        return { x: blockX, y: blockY, z: blockZ };
+      }
+      distance += step;
+    }
+    return null;
+  }
+  
   /** Get adjacent block position for placing */
   getPlacePosition(origin: Vec3, direction: Vec3, maxDistance: number = 5): { x: number; y: number; z: number } | null {
     const hit = this.raycast(origin, direction, maxDistance);

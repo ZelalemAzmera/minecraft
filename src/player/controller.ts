@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import { Vec3, PlayerState, GameMode, BlockType, ItemType, FaceDirection, ItemStack, Entity, EntityType } from '../types';
+import { Vec3, PlayerState, GameMode, BlockType, ItemType, FaceDirection, ItemStack, Entity, EntityType, MAX_OXYGEN } from '../types';
 import { WorldManager } from '../world/world';
 import { getBlockDefinition } from '../world/blocks';
 import { findAttackTarget, getAttackDamage, rayAABB } from '../entities/combat';
@@ -31,6 +31,17 @@ const DRAG_AIR = 0.98;
 const DRAG_GROUND = 0.6;
 const DRAG_WATER = 0.8;
 const DRAG_LAVA = 0.5;
+// Swimming + drowning (slice 1.6). In water: slower horizontal movement,
+// buoyant gravity and a slow sink; jump swims up. Head submerged drains
+// oxygen (bubble units) and drowning chips health at 0.
+const SWIM_SPEED_FACTOR = 0.5;     // horizontal speed multiplier in water
+const SWIM_UP_VELOCITY = 3.6;      // upward velocity while holding jump in water
+const WATER_GRAVITY_FACTOR = 0.3;  // gravity is softened in water
+const WATER_SINK_VELOCITY = -1.6;  // slow sink terminal velocity in water
+const OXYGEN_DRAIN_RATE = 10 / 15; // bubble units per second submerged (~15s of breath)
+const OXYGEN_REGEN_RATE = 5;       // bubble units per second recovered on land
+const DROWN_DAMAGE = 2;            // health lost per drowning tick
+const DROWN_INTERVAL = 2;          // seconds between drowning ticks
 
 /** Player controller */
 export class PlayerController {
@@ -64,6 +75,7 @@ export class PlayerController {
   private starvationTimer: number = 0;
   private voidTimer: number = 0;
   private hurtCooldown: number = 0;
+  private drownTimer: number = 0;
   private fallTracker = new FallTracker();
   private stepSoundTimer: number = 0;
   
@@ -80,6 +92,7 @@ export class PlayerController {
   private onInventoryChange?: () => void;
   private onHealthChange?: (health: number) => void;
   private onHungerChange?: (hunger: number) => void;
+  private onOxygenChange?: (oxygen: number) => void;
   private onExperienceChange?: (exp: number, level: number) => void;
   private onMobKilled?: (type: number, drops: ItemStack[], experience: number) => void;
   private onAttack?: (damage: number, killed: boolean, type: number) => void;
@@ -106,6 +119,7 @@ export class PlayerController {
       hunger: 20,
       maxHunger: 20,
       saturation: 5,
+      oxygen: MAX_OXYGEN,
       experience: 0,
       level: 0,
       gamemode: GameMode.SURVIVAL,
@@ -153,6 +167,9 @@ export class PlayerController {
       this.state.inventory.slots[1] = { type: BlockType.WOOD_PLANKS, count: 12 };
       this.state.inventory.slots[2] = { type: ItemType.STICK, count: 8 };
       this.state.inventory.slots[3] = { type: BlockType.DIRT, count: 8 };
+    } else if (loadoutMode === 'swim') {
+      // Swim & bucket kit (slice 1.6 scenario): scoop water, swim, drown-safe.
+      this.state.inventory.slots[0] = { type: ItemType.BUCKET, count: 1 };
     } else if (loadoutMode === 'test') {
       this.state.inventory.slots[0] = { type: BlockType.DIRT, count: 64 };
       this.state.inventory.slots[1] = { type: BlockType.STONE, count: 64 };
@@ -386,6 +403,10 @@ export class PlayerController {
       return;
     }
     
+    // Slice 1.6: swimming. In water, horizontal movement is slower, gravity is
+    // softened with a slow sink, and jump swims up instead of jumping.
+    const inWater = this.isInWater();
+    
     // Normalize diagonal movement
     if (moveX !== 0 && moveZ !== 0) {
       const len = Math.sqrt(moveX * moveX + moveZ * moveZ);
@@ -397,20 +418,30 @@ export class PlayerController {
     const moveVec = new THREE.Vector3();
     moveVec.addScaledVector(forward, moveZ);
     moveVec.addScaledVector(right, moveX);
-    moveVec.multiplyScalar(speed);
+    moveVec.multiplyScalar(speed * (inWater ? SWIM_SPEED_FACTOR : 1));
     const responsiveness = this.state.isGrounded ? 20 : 5;
     const blend = 1 - Math.exp(-responsiveness * deltaTime);
     this.state.velocity.x += (moveVec.x - this.state.velocity.x) * blend;
     this.state.velocity.z += (moveVec.z - this.state.velocity.z) * blend;
     
-    // Jump
-    if (this.input.jump && this.state.isGrounded) {
-      this.state.velocity.y = JUMP_VELOCITY;
-      this.state.isGrounded = false;
+    // Jump - or swim upward when in water.
+    if (this.input.jump) {
+      if (inWater) {
+        this.state.velocity.y = SWIM_UP_VELOCITY;
+        this.state.isGrounded = false;
+      } else if (this.state.isGrounded) {
+        this.state.velocity.y = JUMP_VELOCITY;
+        this.state.isGrounded = false;
+      }
     }
     
-    // Gravity and terminal velocity, in blocks per second.
-    this.state.velocity.y = Math.max(TERMINAL_VELOCITY, this.state.velocity.y - GRAVITY * deltaTime);
+    // Gravity and terminal velocity, in blocks per second. Water softens
+    // gravity and caps the sink so the player drifts down slowly; swimming
+    // never accumulates fall damage.
+    const gravity = inWater ? GRAVITY * WATER_GRAVITY_FACTOR : GRAVITY;
+    const terminal = inWater ? WATER_SINK_VELOCITY : TERMINAL_VELOCITY;
+    this.state.velocity.y = Math.max(terminal, this.state.velocity.y - gravity * deltaTime);
+    if (inWater) this.fallTracker.reset();
     
     this.integrateMovement(deltaTime);
   }
@@ -450,6 +481,18 @@ export class PlayerController {
       }
     }
     return false;
+  }
+  
+  /** True when the player's torso is in a water block (slice 1.6 swimming). */
+  private isInWater(): boolean {
+    const p = this.state.position;
+    return this.world.getBlock(Math.floor(p.x), Math.floor(p.y + 1.0), Math.floor(p.z)) === BlockType.WATER;
+  }
+  
+  /** True when the player's eyes/head are submerged (drives oxygen drain). */
+  private isHeadSubmerged(): boolean {
+    const p = this.state.position;
+    return this.world.getBlock(Math.floor(p.x), Math.floor(p.y + 1.62), Math.floor(p.z)) === BlockType.WATER;
   }
   
   /** Update movement for creative/spectator mode */
@@ -783,7 +826,22 @@ export class PlayerController {
         // Right-clicking a door toggles it open/closed (slice 1.5).
         this.onBlockInteract?.(hit.x, hit.y, hit.z, hitBlock);
         consumed = true;
+      } else if (selected?.type === ItemType.BUCKET) {
+        // Scoop a fluid into an empty bucket (slice 1.6). The solid raycast
+        // passes through water (it is not solid), so target fluids with a
+        // fluid-aware raycast instead of the block hit.
+        const fluidHit = this.world.raycastFluid(origin, direction, reach);
+        if (fluidHit) {
+          this.fillBucket(this.world.getBlock(fluidHit.x, fluidHit.y, fluidHit.z));
+          consumed = true;
+        }
       } else if (this.tryEatSelected()) {
+        consumed = true;
+      } else if ((selected?.type === ItemType.WATER_BUCKET || selected?.type === ItemType.LAVA_BUCKET)
+                 && hit && !entityInFront) {
+        // Empty a filled bucket, placing the fluid at the target (slice 1.6).
+        const bucketPlacePos = this.world.getPlacePosition(origin, direction, reach);
+        if (bucketPlacePos) this.placeBucketFluid(bucketPlacePos, selected.type);
         consumed = true;
       } else if (hit && !entityInFront) {
         const placePos = this.world.getPlacePosition(origin, direction, reach);
@@ -880,6 +938,27 @@ export class PlayerController {
       }
     } else {
       this.starvationTimer = 0;
+    }
+    // Slice 1.6: breathing. Head submerged drains oxygen; at zero the player
+    // drowns for DROWN_DAMAGE every DROWN_INTERVAL seconds. Out of water the
+    // breath refills quickly. (updateVitals already skips creative/spectator.)
+    if (this.isHeadSubmerged()) {
+      if (this.state.oxygen > 0) {
+        this.state.oxygen = Math.max(0, this.state.oxygen - OXYGEN_DRAIN_RATE * deltaTime);
+        this.onOxygenChange?.(this.state.oxygen);
+      } else {
+        this.drownTimer += deltaTime;
+        if (this.drownTimer >= DROWN_INTERVAL) {
+          this.drownTimer = 0;
+          this.damage(DROWN_DAMAGE, 'drown');
+        }
+      }
+    } else {
+      if (this.state.oxygen < MAX_OXYGEN) {
+        this.state.oxygen = Math.min(MAX_OXYGEN, this.state.oxygen + OXYGEN_REGEN_RATE * deltaTime);
+        this.onOxygenChange?.(this.state.oxygen);
+      }
+      this.drownTimer = 0;
     }
     // Falling into The End's void (or below the world) is fatal.
     if (this.state.position.y < -8) {
@@ -988,6 +1067,32 @@ export class PlayerController {
     }
     
     return speed; // Progress per second (hardness is expressed in seconds).
+  }
+  
+  /** Replace the selected empty bucket with a filled one (slice 1.6). */
+  private fillBucket(fluid: BlockType): void {
+    const slotIndex = this.state.selectedSlot;
+    const item = this.state.inventory.slots[slotIndex];
+    if (!item || item.type !== ItemType.BUCKET) return;
+    item.type = fluid === BlockType.LAVA ? ItemType.LAVA_BUCKET : ItemType.WATER_BUCKET;
+    playSfx('place', fluid);
+    this.onInventoryChange?.();
+  }
+  
+  /** Place the fluid from a filled bucket and empty it back to a bucket. */
+  private placeBucketFluid(pos: Vec3, bucketType: ItemType): void {
+    const fluid = bucketType === ItemType.LAVA_BUCKET ? BlockType.LAVA : BlockType.WATER;
+    // Only pour into a replaceable cell (air or an existing fluid).
+    const current = this.world.getBlock(pos.x, pos.y, pos.z);
+    if (current !== BlockType.AIR && current !== BlockType.WATER && current !== BlockType.LAVA) return;
+    if (!this.world.setBlock(pos.x, pos.y, pos.z, fluid)) return;
+    const slotIndex = this.state.selectedSlot;
+    const item = this.state.inventory.slots[slotIndex];
+    if (item && (item.type === ItemType.WATER_BUCKET || item.type === ItemType.LAVA_BUCKET)) {
+      item.type = ItemType.BUCKET;
+    }
+    playSfx('place', fluid);
+    this.onInventoryChange?.();
   }
   
   /** Handle block placing */
@@ -1169,7 +1274,7 @@ export class PlayerController {
   damage(amount: number, source?: string): void {
     if (this.state.gamemode === GameMode.CREATIVE || this.state.gamemode === GameMode.SPECTATOR) return;
     if (this.state.health <= 0) return;
-    const environmental = source === 'starvation' || source === 'void';
+    const environmental = source === 'starvation' || source === 'void' || source === 'drown';
     if (!environmental && this.hurtCooldown > 0) return;
     if (!environmental) this.hurtCooldown = 0.5;
     // Armor mitigates physical damage (4% per point, cap 80%); environmental
@@ -1264,6 +1369,7 @@ export class PlayerController {
       health: this.state.health,
       hunger: this.state.hunger,
       saturation: this.state.saturation,
+      oxygen: this.state.oxygen,
       experience: this.state.experience,
       level: this.state.level,
       selectedSlot: this.state.selectedSlot,
@@ -1284,6 +1390,8 @@ export class PlayerController {
     this.state.health = Math.max(1, Math.min(this.state.maxHealth, Math.floor(saved.health)));
     this.state.hunger = Math.max(0, Math.min(this.state.maxHunger, Math.floor(saved.hunger)));
     this.state.saturation = Math.max(0, Math.min(this.state.hunger, saved.saturation));
+    // Oxygen (slice 1.6). v1/v2 saves without it start with full breath.
+    this.state.oxygen = Math.max(0, Math.min(MAX_OXYGEN, saved.oxygen ?? MAX_OXYGEN));
     this.state.experience = Math.max(0, Math.floor(saved.experience));
     this.state.level = Math.max(0, Math.floor(saved.level));
     this.state.selectedSlot = Math.max(0, Math.min(8, Math.floor(saved.selectedSlot)));
@@ -1357,6 +1465,11 @@ export class PlayerController {
   /** Set callback for hunger change */
   setOnHungerChange(callback: (hunger: number) => void): void {
     this.onHungerChange = callback;
+  }
+  
+  /** Set callback for oxygen (breath) change - drives the HUD bubble row. */
+  setOnOxygenChange(callback: (oxygen: number) => void): void {
+    this.onOxygenChange = callback;
   }
   
   /** Set callback for experience change */

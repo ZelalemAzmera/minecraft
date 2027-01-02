@@ -343,6 +343,10 @@ private blockEntityOpen: boolean = false;
       this.updateHUD();
     });
     
+    this.player.setOnOxygenChange((_oxygen) => {
+      this.updateHUD();
+    });
+    
     this.player.setOnExperienceChange((exp, level) => {
       this.updateHUD();
     });

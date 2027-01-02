@@ -207,28 +207,54 @@ export async function runSurvivalScenario(ctx) {
     // Never aim while still falling from a jump: the eye moves while the
     // rotation stays fixed, which would slide the crosshair off the target.
     await waitUntil('game.player.getState().isGrounded', v => v === true, 3000, 80);
-    await lookAt({ x: target.x + 0.5, y: target.y + 0.5, z: target.z + 0.5 });
-    await sleep(160);
-    let view = await aim();
-    if (!view.hit || view.hit.x !== target.x || view.hit.y !== target.y || view.hit.z !== target.z) {
+    // Settle the aim by polling until the crosshair actually hits the target.
+    // The camera interpolates after movement (and right after the approach
+    // walk), so a fixed look-at count can miss - observed as the bottom log
+    // of a freshly reached tree failing 'aim did not hit target'.
+    let view = null;
+    for (let settle = 0; settle < 12; settle++) {
       await lookAt({ x: target.x + 0.5, y: target.y + 0.5, z: target.z + 0.5 });
       await sleep(140);
       view = await aim();
+      if (view.hit && view.hit.x === target.x && view.hit.y === target.y && view.hit.z === target.z) break;
     }
-    if (!view.hit || view.hit.x !== target.x || view.hit.y !== target.y || view.hit.z !== target.z) {
+    if (!view || !view.hit || view.hit.x !== target.x || view.hit.y !== target.y || view.hit.z !== target.z) {
       return { target, typeBefore, broken: false, error: 'aim did not hit target', view, countBefore: before, countAfter: before };
     }
     await mouse('mousePressed', 640, 360, 'left', 1);
-    const wait = await waitUntil(`(() => ({
-      type:game.world.getBlock(${target.x},${target.y},${target.z}),
-      count:game.player.getState().inventory.slots.filter(s=>s?.type===${inventoryType}).reduce((n,s)=>n+s.count,0)
-    }))()`, v => v.type === 0 && v.count > before, timeout, 100);
+    // Hold-and-mine with conditional re-aim: under the slow simulation the
+    // aim drifts off the target (worse at range), and handleBlockBreak resets
+    // breakProgress whenever the ray's target changes - distant blocks could
+    // otherwise stall forever (observed: iron at 3.3-3.7m timing out at 40s
+    // while 2.4-2.8m blocks broke in ~4.5s). Check the ray periodically and
+    // re-aim only when it actually left the target, so pointless sweeps
+    // (which would themselves reset progress) never happen.
+    const mineStart = Date.now();
+    let nextCheck = mineStart + 900;
+    let mineOk = false;
+    let reaims = 0;
+    while (Date.now() - mineStart < timeout) {
+      const v = await evaluate(`(() => ({
+        type:game.world.getBlock(${target.x},${target.y},${target.z}),
+        count:game.player.getState().inventory.slots.filter(s=>s?.type===${inventoryType}).reduce((n,s)=>n+s.count,0)
+      }))()`);
+      if (v.type === 0 && v.count > before) { mineOk = true; break; }
+      if (Date.now() >= nextCheck) {
+        const view = await aim();
+        if (!view.hit || view.hit.x !== target.x || view.hit.y !== target.y || view.hit.z !== target.z) {
+          await lookAt({ x: target.x + 0.5, y: target.y + 0.5, z: target.z + 0.5 });
+          reaims++;
+        }
+        nextCheck = Date.now() + 900;
+      }
+      await sleep(100);
+    }
     await mouse('mouseReleased', 640, 360, 'left', 1);
     await sleep(220);
     const countAfter = await count(inventoryType);
     return {
-      target, typeBefore, broken: wait.ok, countBefore: before, countAfter,
-      elapsed: wait.elapsed, selected: await evaluate('game.player.getSelectedItem()?.type ?? null'),
+      target, typeBefore, broken: mineOk, countBefore: before, countAfter,
+      elapsed: Date.now() - mineStart, reaims, selected: await evaluate('game.player.getSelectedItem()?.type ?? null'),
     };
   };
 
